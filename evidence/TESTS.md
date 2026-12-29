@@ -1,5 +1,13 @@
 # Test Receipt
 
+## 2026-12-29 (v0.2.1, macOS Apple Silicon, Rex Server 1.1.0-preview.4)
+
+- All eight Rust tests passed, including shortcut preservation across setup and configuration changes. The locked release build passed.
+- Renderer integration passed using all five installed CLI renderers. Both CSV and TSV rendered with xan 0.61.0, including a test with custom `XAN_VIEW_ARGS`.
+- The Lua 5.1 contract suite verified selection and cancellation with a simulated picker, duplicate suppression, CJK punctuation, Git prefixes, OSC 8 targets, disabled extensions, and remote host rejection.
+- The isolated real server registered Cmd+Shift+Y. Tests opened a single visible OSC 8 target with a space and a line range, skipped scrollback, reopened from the focused preview, and jumped to an ANSI-colored relative path. A separate preview created by `rex block new` kept its original file.
+- The server test invokes the actions directly. It does not simulate the Mac client's physical keyboard or native picker.
+
 ## 2026-12-29 (v0.2.0 — macOS Apple Silicon + live isolated Rex 1.1.0-preview.4)
 
 Environment: macOS arm64, Rust 1.101.0, Rex Server 1.1.0-preview.4 (API revision 69),

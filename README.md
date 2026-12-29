@@ -1,25 +1,25 @@
 # Rex Preview
 
-A read-only floating file previewer built on the native **Rex Server 1.1.0-preview.4+** Lua Custom Block SDK.
+Press **Cmd+Shift+Y** in a Rex terminal to preview a file mentioned on screen. A single match opens immediately. With several matches, pick one by name or path. Press **Esc** to return to the terminal.
 
-No PTY, shell wrapper, file manager, or embedded browser: a lightweight Rust worker delegates every file format to battle-tested open-source CLI renderers (`glow`, `git-delta`, `bat`, `jq`, and `xan`) and streams sanitized styled spans to a native Rex floating custom block (`org.rexpreview.file`).
+Rex Preview uses a native, read-only floating block (`org.rexpreview.file`). A small Rust worker runs `glow`, `git-delta`, `bat`, `jq`, or `xan` and sends styled text to the block. The preview needs no terminal process, shell wrapper, or browser.
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Rex Preview demo showing Cmd+Click floating previews for Markdown, CSV, Git diff, code line jump, search, and per-type config" width="820" />
+  <img src="assets/demo.gif" alt="Animated demo of the Cmd+Shift+Y picker, floating previews, line jumps, search, and file preferences" width="820" />
 </p>
 
 <p align="center">
-  <em>Watch the <a href="assets/demo.mp4">full HD demo video (MP4)</a></em>
+  <em>Watch the <a href="assets/demo.mp4">22-second demo (720p MP4)</a></em>
 </p>
 
-## Features
+## How it works
 
-- **Zero-daemon Cmd+Click file preview**: Subscribes to `terminal.url_clicked` directly inside the server-managed Lua plugin process (`session.attach_all`). Once installed and reloaded, clicking supported file links in any Rex session pops open a floating preview layer — no background watcher script needed (opt out with `watch_clicks = false`).
-- **Smart path & line resolution**: Handles `file://` URLs (including `%20` percent-encoding and local hostnames), absolute paths, `~/` paths, relative paths resolved against the terminal's foreground/shell CWD or OSC 7 `pwd`, and line jump suffixes (`src/main.rs:42`, `src/main.rs:42:10`, `file:///path/doc.md#L12`). Verifies `host_id` against `server.status().host_id` so remote host blocks never open misleading local files.
-- **Single-window floating reuse**: Clicking another file in the same window reuses the existing floating preview block, automatically unminimizing, raising, and focusing it via `session.set_layer_state{ state = "normal", focus = true }`.
-- **Dedicated CLI rendering per file type**: Automatically merges `rex.exec.login_path()` so Homebrew/mise/cargo tools (`glow`, `delta`, `bat`, `jq`, `xan`) are always found even when Rex Server is launched by Rex.app.
-- **Native rebindable Rex block actions**: Every keybinding is declared as a first-class block method with `title`, `keys`, and `repeats`, supporting `rex.bind` / `rex.unbind`, `rex keymap`, `rex block call`, `/` in-preview search via `self:input`, `y` path copy via `self:copy`, and `?` shortcut help overlay.
-- **One-command Rex setup, config & uninstall**: Built-in `rex-preview setup`, `rex-preview config`, `rex-preview uninstall`, and `rex-preview doctor` commands with automatic backups, `rex config check` validation, atomic rollback on failure, and `rex config reload`. Toggle individual file categories or extensions on/off at any time so disabled types fall back to Rex's default handling.
+- **Files on screen.** The shortcut reads the focused terminal’s live screen on demand. It finds local OSC 8 `file://` hyperlinks and plain paths, including paths in compiler diagnostics and Git diffs. The picker shows up to 50 supported matches, newest lines first. It skips missing files, directories, disabled types, remote blocks, and scrollback.
+- **Line jumps.** Open `src/main.rs:42`, `src/main.rs:42:10`, `src/main.rs:42-50`, or `file:///path/to/doc.md#L12-L17` to start at the indicated line. Relative paths use the terminal’s current directory. Home-relative paths and percent-encoded file URLs work too.
+- **One floating preview per window.** Open another file to bring the same preview forward. Press the shortcut again inside the preview to scan the originating terminal. A separate tiled preview stays in place.
+- **Keyboard controls.** Press `/` to search, `d` to compare with Git HEAD, `m` for raw source, and `?` for help.
+
+> **On macOS, use Cmd+Shift+Y.** In tests with Rex for Mac 1.0.3-snapshot.2531, Cmd+Click opened the system editor without sending [`terminal.url_clicked`](https://www.superlogical.com/rex/docs/reference/events.md#terminal-events). The plugin can react to that event when a client sends it. The client still controls its own link handling. Run `rex-preview setup --no-watch-clicks` to disable the listener.
 
 ## Supported File Types & Renderers
 
@@ -57,11 +57,20 @@ Configure Rex in one command:
 rex-preview setup
 ```
 
-Optional setup flags:
+After a Homebrew upgrade, run `rex-preview setup` again to refresh the Lua files installed in your Rex configuration. Setup keeps your managed shortcuts, theme, click preference, and file filters unless you override them.
+
+```sh
+brew upgrade bqx619/tap/rex-preview
+rex-preview setup
+```
+
+#### Optional setup flags
 
 ```sh
 rex-preview setup --theme light                # Default to light renderer theme
-rex-preview setup --key cmd+shift+p            # Bind a shortcut to Preview File in Directory
+rex-preview setup --screen-key cmd+alt+y       # Change the screen shortcut
+rex-preview setup --no-screen-key              # Keep the action in the palette only
+rex-preview setup --key cmd+shift+o            # Bind the separate directory picker
 rex-preview setup --no-watch-clicks            # Disable automatic terminal.url_clicked listener
 rex-preview doctor                             # Verify Rex registration and detected renderers
 ```
@@ -81,18 +90,34 @@ cd rex-preview
 
 ## Usage
 
-### Verify & Open from CLI or Command Palette
+### Preview from the terminal
+
+From the repository root, run `printf 'examples/report.md\nsrc/main.rs:42\n'` in a Rex terminal. Press **Cmd+Shift+Y**, select `main.rs:42`, then press **Return**. You can also run these actions from the Rex command palette.
+
+| Action | Name | Behavior |
+|---|---|---|
+| Preview Link on Screen… | `rex_preview_screen` | Open the only match or choose from the list with Cmd+Shift+Y |
+| Preview Latest Link | `rex_preview_latest` | Skip the picker and open the first match on the newest matching line |
+| Preview File | `rex_preview_open` | Open a supplied path or prompt for one |
+| Preview File in Directory… | `rex_preview_pick` | Browse supported files in the terminal’s working directory |
+
+### Floating previews and tiled blocks
+
+Use `rex do` to run the plugin actions that create or reuse a floating layer. These commands work without an interactive picker.
 
 ```sh
-rex block types --json | grep rexpreview
+rex do rex_preview_latest
 rex do rex_preview_open path="$PWD/examples/report.md"
 rex do rex_preview_open path="$PWD/src/main.rs:42"
 ```
 
-In the Rex Command Palette, two actions are registered under **Preview**:
+Use `rex block new` for a separate split. Pass an absolute path in the block options. Use `rex block call` with the returned ID to inspect the block or load a different file.
 
-- **Preview File** (`rex_preview_open`): Opens a path (or prompts via `rex.ui.input` when called with no arguments).
-- **Preview File in Directory…** (`rex_preview_pick`): Lists supported files in the active terminal's working directory via `rex.ui.pick`.
+```sh
+preview=$(rex block new org.rexpreview.file "$(jq -nc --arg path "$PWD/examples/report.md" '{path:$path}')")
+rex block call -b "$preview" status
+rex block call -b "$preview" open_file "$(jq -nc --arg path "$PWD/src/main.rs" '{path:$path,line:42}')"
+```
 
 ### Enable / Disable Specific File Types
 
@@ -122,7 +147,8 @@ require("rex_preview").setup({
   bounds = { 0.08, 0.06, 0.84, 0.88 }, -- floating layer { x, y, w, h }
   disabled = { "html", "csv" },        -- categories or extensions handled by Rex default
   extra_extensions = { "prisma" },     -- optional additional extensions
-  -- key = "cmd+shift+p",              -- optional keybinding for rex_preview_pick
+  screen_key = "cmd+shift+y",          -- set to false to leave the screen action unbound
+  -- key = "cmd+shift+o",              -- optional directory picker shortcut
 })
 ```
 
@@ -143,8 +169,6 @@ All shortcuts are rebindable via `rex.bind` / `rex.unbind` (for example, `rex.bi
 | `r` / `y` | `refresh` / `copy_path` | Refresh file / copy file path |
 | `?` | `toggle_help` | Toggle shortcut reference overlay |
 | `Esc` / `q` | `dismiss` / `close` | Dismiss help/search overlay or close preview |
-
-> **Note on Cmd+Click coexistence**: `terminal.url_clicked` is a server-observable event; Rex client apps decide independently whether to also invoke the OS default opener. If clicking a file opens both Rex Preview and a desktop app, disable click listening (`rex-preview setup --no-watch-clicks`) and open files via Command Palette or a shortcut (`--key`). A standalone debugging listener remains available in `lua/watch.lua`.
 
 ## Uninstall
 
