@@ -11,6 +11,7 @@ class RexPreview < Formula
   depends_on "git-delta"
   depends_on "glow"
   depends_on "jq"
+  depends_on "xan"
 
   def install
     system "cargo", "install", *std_cargo_args
@@ -33,6 +34,7 @@ class RexPreview < Formula
   test do
     assert_match version.to_s, shell_output("#{bin}/rex-preview --version")
     assert_match "glow", shell_output("#{bin}/rex-preview tools")
+    assert_match "xan", shell_output("#{bin}/rex-preview tools")
     (testpath/"sample.md").write("# Hello Rex\n")
     out = shell_output("#{bin}/rex-preview render #{testpath}/sample.md 80")
     assert_match "Hello Rex", out
