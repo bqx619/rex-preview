@@ -11,17 +11,21 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset: rex-preview-aarch64-apple-darwin.tar.gz
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
             asset: rex-preview-x86_64-apple-darwin.tar.gz
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: rex-preview-x86_64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: rex-preview-aarch64-unknown-linux-gnu.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -68,34 +72,69 @@ jobs:
 
   update-homebrew-tap:
     needs: publish
-    if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Update Formula/rex-preview.rb in bqx619/homebrew-tap
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not configured; skipping automatic tap update."
+            exit 0
+          fi
+
           VERSION="${TAG#v}"
-          TARBALL_URL="https://github.com/bqx619/rex-preview/archive/refs/tags/${TAG}.tar.gz"
-          curl -fsSL "$TARBALL_URL" -o release.tar.gz
-          SHA256="$(sha256sum release.tar.gz | awk '{print $1}')"
+          SHA_MACOS_ARM="$(sha256sum dist/rex-preview-aarch64-apple-darwin.tar.gz | awk '{print $1}')"
+          SHA_MACOS_INTEL="$(sha256sum dist/rex-preview-x86_64-apple-darwin.tar.gz | awk '{print $1}')"
+          SHA_LINUX_ARM="$(sha256sum dist/rex-preview-aarch64-unknown-linux-gnu.tar.gz | awk '{print $1}')"
+          SHA_LINUX_INTEL="$(sha256sum dist/rex-preview-x86_64-unknown-linux-gnu.tar.gz | awk '{print $1}')"
 
           git clone "https://x-access-token:${GH_TOKEN}@github.com/bqx619/homebrew-tap.git" tap
           cd tap
-          python3 - "$TARBALL_URL" "$SHA256" <<'PY'
+          python3 - "$TAG" "$VERSION" "$SHA_MACOS_ARM" "$SHA_MACOS_INTEL" "$SHA_LINUX_ARM" "$SHA_LINUX_INTEL" <<'PY'
           import sys, textwrap
-          url, sha = sys.argv[1], sys.argv[2]
+          tag, version, sha_macos_arm, sha_macos_intel, sha_linux_arm, sha_linux_intel = sys.argv[1:7]
+          base = f"https://github.com/bqx619/rex-preview/releases/download/{tag}"
           formula = textwrap.dedent(f'''\
           class RexPreview < Formula
             desc "Read-only floating file preview custom block for Rex"
             homepage "https://github.com/bqx619/rex-preview"
-            url "{url}"
-            sha256 "{sha}"
+            version "{version}"
             license "MIT"
-            head "https://github.com/bqx619/rex-preview.git", branch: "main"
 
-            depends_on "rust" => :build
+            on_macos do
+              on_arm do
+                url "{base}/rex-preview-aarch64-apple-darwin.tar.gz"
+                sha256 "{sha_macos_arm}"
+              end
+              on_intel do
+                url "{base}/rex-preview-x86_64-apple-darwin.tar.gz"
+                sha256 "{sha_macos_intel}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "{base}/rex-preview-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "{sha_linux_arm}"
+              end
+              on_intel do
+                url "{base}/rex-preview-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "{sha_linux_intel}"
+              end
+            end
+
+            head do
+              url "https://github.com/bqx619/rex-preview.git", branch: "main"
+              depends_on "rust" => :build
+            end
+
             depends_on "bat"
             depends_on "git-delta"
             depends_on "glow"
@@ -103,8 +142,13 @@ jobs:
             depends_on "xan"
 
             def install
-              system "cargo", "install", *std_cargo_args
-              (pkgshare/"lua").install Dir["lua/*.lua"]
+              if build.head?
+                system "cargo", "install", *std_cargo_args
+                (pkgshare/"lua").install Dir["lua/*.lua"]
+              else
+                bin.install "bin/rex-preview"
+                (pkgshare/"lua").install Dir["share/rex-preview/lua/*.lua"]
+              end
             end
 
             def caveats
