@@ -1,0 +1,2 @@
+Rex Preview
+这是纯文本。中文、emoji 🙂 和长行换行。

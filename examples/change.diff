@@ -1,0 +1,6 @@
+diff --git a/example.txt b/example.txt
+--- a/example.txt
++++ b/example.txt
+@@ -1 +1 @@
+-旧版本
++新版本

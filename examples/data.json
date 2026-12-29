@@ -1,0 +1,10 @@
+{
+  "name": "rex-preview",
+  "version": "0.2.0",
+  "block": {
+    "flavor": "org.rexpreview.file",
+    "floating": true,
+    "bounds": [0.08, 0.06, 0.84, 0.88]
+  },
+  "renderers": ["glow", "delta", "bat", "jq", "table", "builtin"]
+}
