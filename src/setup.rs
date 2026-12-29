@@ -1,5 +1,7 @@
 use crate::tools::probe_tools;
+use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
@@ -10,6 +12,88 @@ const END_MARKER: &str = "-- rex-preview:end";
 const LEGACY_MARKER: &str = "-- rex-preview managed registration";
 const LUA_FILES: &[&str] = &["init.lua", "block.lua", "router.lua", "watch.lua"];
 
+#[derive(Debug, Clone, Copy)]
+pub struct FileCategory {
+    pub name: &'static str,
+    pub renderer: &'static str,
+    pub extensions: &'static [&'static str],
+    pub summary: &'static str,
+}
+
+pub const FILE_CATEGORIES: &[FileCategory] = &[
+    FileCategory {
+        name: "markdown",
+        renderer: "glow",
+        extensions: &["md", "markdown", "mdx"],
+        summary: "Markdown documents",
+    },
+    FileCategory {
+        name: "diff",
+        renderer: "delta",
+        extensions: &["diff", "patch"],
+        summary: "Unified diffs and patches",
+    },
+    FileCategory {
+        name: "json",
+        renderer: "jq / bat",
+        extensions: &["json", "jsonc"],
+        summary: "JSON and JSONC data",
+    },
+    FileCategory {
+        name: "csv",
+        renderer: "xan",
+        extensions: &["csv", "tsv"],
+        summary: "CSV and TSV tables",
+    },
+    FileCategory {
+        name: "env",
+        renderer: "bat",
+        extensions: &[".env", ".env.*"],
+        summary: "Dotenv configuration files",
+    },
+    FileCategory {
+        name: "html",
+        renderer: "bat",
+        extensions: &["html", "htm"],
+        summary: "HTML source files",
+    },
+    FileCategory {
+        name: "yaml",
+        renderer: "bat",
+        extensions: &["yaml", "yml"],
+        summary: "YAML configuration files",
+    },
+    FileCategory {
+        name: "toml",
+        renderer: "bat",
+        extensions: &["toml"],
+        summary: "TOML configuration files",
+    },
+    FileCategory {
+        name: "log",
+        renderer: "bat",
+        extensions: &["log"],
+        summary: "Log files",
+    },
+    FileCategory {
+        name: "text",
+        renderer: "bat",
+        extensions: &["txt", "text", "README", "LICENSE", "CHANGELOG"],
+        summary: "Plain text documents",
+    },
+    FileCategory {
+        name: "code",
+        renderer: "bat",
+        extensions: &[
+            "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "lua", "sh", "bash", "zsh",
+            "fish", "c", "h", "cpp", "cc", "hpp", "java", "kt", "swift", "rb", "php", "sql", "css",
+            "scss", "xml", "svg", "vue", "svelte", "zig", "nix", "tf", "proto", "graphql", "ini",
+            "conf", "cfg", "Makefile", "Dockerfile",
+        ],
+        summary: "Source code and config files",
+    },
+];
+
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
     pub config: Option<PathBuf>,
@@ -18,6 +102,8 @@ pub struct SetupOptions {
     pub theme: String,
     pub watch_clicks: bool,
     pub key: Option<String>,
+    pub disabled: Vec<String>,
+    pub extra_extensions: Vec<String>,
     pub copy_binary: bool,
     pub reload: bool,
     pub server: Option<String>,
@@ -32,6 +118,8 @@ impl Default for SetupOptions {
             theme: "dark".to_owned(),
             watch_clicks: true,
             key: None,
+            disabled: Vec::new(),
+            extra_extensions: Vec::new(),
             copy_binary: false,
             reload: true,
             server: None,
@@ -52,6 +140,29 @@ impl Default for UninstallOptions {
             config: None,
             reload: true,
             server: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManagedConfig {
+    pub binary: Option<String>,
+    pub theme: String,
+    pub watch_clicks: bool,
+    pub key: Option<String>,
+    pub disabled: BTreeSet<String>,
+    pub extra_extensions: BTreeSet<String>,
+}
+
+impl ManagedConfig {
+    fn with_defaults() -> Self {
+        Self {
+            binary: None,
+            theme: "dark".to_owned(),
+            watch_clicks: true,
+            key: None,
+            disabled: BTreeSet::new(),
+            extra_extensions: BTreeSet::new(),
         }
     }
 }
@@ -105,9 +216,7 @@ pub fn find_lua_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
         for base in bases {
             if let Some(bin_dir) = base.parent() {
                 if let Some(prefix) = bin_dir.parent() {
-                    // Homebrew pkgshare & release tarball layout: <prefix>/share/rex-preview/lua
                     candidates.push(prefix.join("share").join("rex-preview").join("lua"));
-                    // Source checkout layout: <repo>/target/release/rex-preview -> <repo>/lua
                     if let Some(repo) = prefix.parent() {
                         candidates.push(repo.join("lua"));
                     }
@@ -116,7 +225,6 @@ pub fn find_lua_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
             }
         }
     }
-    // Standard Homebrew prefix locations
     candidates.push(PathBuf::from("/opt/homebrew/share/rex-preview/lua"));
     candidates.push(PathBuf::from("/usr/local/share/rex-preview/lua"));
     if let Ok(cwd) = env::current_dir() {
@@ -180,25 +288,224 @@ fn lua_quote(s: &str) -> String {
     out
 }
 
-pub fn render_registration_block(opts: &SetupOptions, binary_path: &Path) -> String {
-    let mut fields = Vec::new();
-    fields.push(format!("  binary = {},", lua_quote(&binary_path.to_string_lossy())));
-    if opts.theme != "dark" {
-        fields.push(format!("  theme = {},", lua_quote(&opts.theme)));
+fn parse_lua_quoted(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_end_matches(',').trim();
+    let quote = s.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
     }
-    if !opts.watch_clicks {
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in s[1..].chars() {
+        if escaped {
+            match ch {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                _ => out.push(ch),
+            }
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote == '"' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            return Some(out);
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn parse_lua_string_list(raw: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut cur = String::new();
+    for ch in raw.chars() {
+        if let Some(q) = in_quote {
+            if escaped {
+                cur.push(ch);
+                escaped = false;
+            } else if ch == '\\' && q == '"' {
+                escaped = true;
+            } else if ch == q {
+                items.push(std::mem::take(&mut cur));
+                in_quote = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+            cur.clear();
+        }
+    }
+    items
+}
+
+pub fn normalize_target(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n', '/', '\\', ' ', '\t']) {
+        return Err(format!("Invalid file type or extension: {raw:?}"));
+    }
+    if trimmed == ".env" || trimmed == "env" || trimmed == ".env.*" {
+        return Ok("env".to_owned());
+    }
+    // Keep dot-prefixed special filenames intact
+    if matches!(
+        trimmed.as_str(),
+        ".gitignore" | ".gitattributes" | ".editorconfig"
+    ) {
+        return Ok(trimmed);
+    }
+    let cleaned = trimmed.trim_start_matches('.').to_owned();
+    if cleaned.is_empty() {
+        return Err(format!("Invalid file type or extension: {raw:?}"));
+    }
+    Ok(cleaned)
+}
+
+pub fn is_builtin_target(target: &str) -> bool {
+    if FILE_CATEGORIES.iter().any(|c| c.name == target) {
+        return true;
+    }
+    FILE_CATEGORIES.iter().any(|c| {
+        c.extensions
+            .iter()
+            .any(|e| e.to_lowercase().trim_start_matches('.') == target || e.to_lowercase() == target)
+    })
+}
+
+pub fn parse_managed_config(content: &str) -> Option<ManagedConfig> {
+    let mut in_block = false;
+    let mut block_lines: Vec<&str> = Vec::new();
+    let mut found_any = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == START_MARKER {
+            in_block = true;
+            found_any = true;
+            continue;
+        }
+        if in_block {
+            if trimmed == END_MARKER {
+                break;
+            }
+            block_lines.push(line);
+            continue;
+        }
+        if trimmed.starts_with("require(\"rex_preview\")")
+            || trimmed.starts_with("require('rex_preview')")
+        {
+            found_any = true;
+            block_lines.push(line);
+        }
+    }
+
+    if !found_any {
+        return None;
+    }
+
+    let mut cfg = ManagedConfig::with_defaults();
+    let joined = block_lines.join("\n");
+
+    for line in block_lines {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("binary").and_then(|s| s.trim_start().strip_prefix('=')) {
+            if let Some(v) = parse_lua_quoted(rest) {
+                cfg.binary = Some(v);
+            }
+        } else if let Some(rest) = t.strip_prefix("theme").and_then(|s| s.trim_start().strip_prefix('=')) {
+            if let Some(v) = parse_lua_quoted(rest) {
+                cfg.theme = v;
+            }
+        } else if let Some(rest) = t
+            .strip_prefix("watch_clicks")
+            .and_then(|s| s.trim_start().strip_prefix('='))
+        {
+            let v = rest.trim().trim_end_matches(',').trim();
+            if v == "false" {
+                cfg.watch_clicks = false;
+            } else if v == "true" {
+                cfg.watch_clicks = true;
+            }
+        } else if let Some(rest) = t.strip_prefix("key").and_then(|s| s.trim_start().strip_prefix('=')) {
+            if let Some(v) = parse_lua_quoted(rest) {
+                cfg.key = Some(v);
+            }
+        }
+    }
+
+    // Parse table lists (supports single-line or multi-line `{ ... }`)
+    for (field, dest) in [
+        ("disabled", &mut cfg.disabled),
+        ("extra_extensions", &mut cfg.extra_extensions),
+    ] {
+        if let Some(idx) = joined.find(field) {
+            let after = &joined[idx + field.len()..];
+            if let Some(eq) = after.find('=') {
+                let rhs = &after[eq + 1..];
+                if let (Some(open), Some(close)) = (rhs.find('{'), rhs.find('}')) {
+                    if close > open {
+                        for item in parse_lua_string_list(&rhs[open + 1..close]) {
+                            if let Ok(norm) = normalize_target(&item) {
+                                dest.insert(norm);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(cfg)
+}
+
+pub fn render_managed_block(cfg: &ManagedConfig, binary_path: &Path) -> String {
+    let mut fields = Vec::new();
+    fields.push(format!(
+        "  binary = {},",
+        lua_quote(&binary_path.to_string_lossy())
+    ));
+    if cfg.theme != "dark" {
+        fields.push(format!("  theme = {},", lua_quote(&cfg.theme)));
+    }
+    if !cfg.watch_clicks {
         fields.push("  watch_clicks = false,".to_owned());
     }
-    if let Some(ref key) = opts.key {
+    if let Some(ref key) = cfg.key {
         if !key.is_empty() {
             fields.push(format!("  key = {},", lua_quote(key)));
         }
+    }
+    if !cfg.disabled.is_empty() {
+        let list: Vec<String> = cfg.disabled.iter().map(|s| lua_quote(s)).collect();
+        fields.push(format!("  disabled = {{ {} }},", list.join(", ")));
+    }
+    if !cfg.extra_extensions.is_empty() {
+        let list: Vec<String> = cfg.extra_extensions.iter().map(|s| lua_quote(s)).collect();
+        fields.push(format!("  extra_extensions = {{ {} }},", list.join(", ")));
     }
 
     format!(
         "{START_MARKER}\nrequire(\"rex_preview\").setup({{\n{}\n}})\n{END_MARKER}\n",
         fields.join("\n")
     )
+}
+
+pub fn render_registration_block(opts: &SetupOptions, binary_path: &Path) -> String {
+    let cfg = ManagedConfig {
+        binary: Some(binary_path.to_string_lossy().into_owned()),
+        theme: opts.theme.clone(),
+        watch_clicks: opts.watch_clicks,
+        key: opts.key.clone(),
+        disabled: opts.disabled.iter().cloned().collect(),
+        extra_extensions: opts.extra_extensions.iter().cloned().collect(),
+    };
+    render_managed_block(&cfg, binary_path)
 }
 
 /// Removes managed rex-preview registration blocks (both current marker blocks and
@@ -245,7 +552,6 @@ pub fn strip_registration(content: &str) -> (String, bool) {
         out.push(line);
     }
 
-    // Trim excessive trailing blank lines introduced when removing the block.
     while out.last().is_some_and(|l| l.trim().is_empty()) {
         out.pop();
     }
@@ -341,7 +647,6 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     let lua_src = find_lua_dir(opts.lua_dir.as_deref())?;
     let stable_bin = resolve_stable_binary(opts.binary.as_deref())?;
 
-    // Verify `rex` CLI is installed before touching user config.
     let rex_ver = Command::new("rex")
         .arg("version")
         .output()
@@ -353,7 +658,6 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     fs::create_dir_all(config_dir)
         .map_err(|e| format!("Cannot create {}: {e}", config_dir.display()))?;
 
-    // Snapshot existing config and module directory for atomic rollback on failure.
     let backup_dir = tempfile::tempdir().map_err(|e| format!("Cannot create backup dir: {e}"))?;
     let had_config = config_path.exists();
     let existing_config = if had_config {
@@ -365,6 +669,20 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     } else {
         String::new()
     };
+
+    // Preserve previously configured disabled / extra_extensions on re-setup unless explicitly passed.
+    let prev = parse_managed_config(&existing_config);
+    let mut effective_opts = opts.clone();
+    if effective_opts.disabled.is_empty() {
+        if let Some(ref p) = prev {
+            effective_opts.disabled = p.disabled.iter().cloned().collect();
+        }
+    }
+    if effective_opts.extra_extensions.is_empty() {
+        if let Some(ref p) = prev {
+            effective_opts.extra_extensions = p.extra_extensions.iter().cloned().collect();
+        }
+    }
 
     let had_module = module_dir.exists();
     if had_module {
@@ -383,7 +701,6 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
         }
     };
 
-    // Install Lua modules cleanly into <config_dir>/rex_preview/
     if module_dir.exists() {
         if let Err(e) = fs::remove_dir_all(&module_dir) {
             rollback();
@@ -420,7 +737,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
         stable_bin
     };
 
-    let reg_block = render_registration_block(opts, &configured_bin);
+    let reg_block = render_registration_block(&effective_opts, &configured_bin);
     let new_config = upsert_registration(&existing_config, &reg_block);
     if let Err(e) = fs::write(&config_path, &new_config) {
         rollback();
@@ -455,7 +772,6 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
         }
     }
 
-    // Show renderer availability summary
     let tools = probe_tools();
     let missing: Vec<&str> = tools
         .iter()
@@ -476,6 +792,9 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     println!("Quick test inside Rex:");
     println!("  rex block types --json | grep rexpreview");
     println!("  rex do rex_preview_open path=/absolute/path/to/README.md");
+    println!("Customize enabled file types:");
+    println!("  rex-preview config list");
+    println!("  rex-preview config disable html csv");
     println!("To remove Rex Preview from Rex later:");
     println!("  rex-preview uninstall");
 
@@ -549,7 +868,6 @@ pub fn run_uninstall(opts: &UninstallOptions) -> Result<(), String> {
         }
     }
 
-    // Validate remaining user config when init.lua still exists.
     if config_path.exists() {
         if let Err(e) = check_rex_config(&config_path) {
             rollback();
@@ -582,6 +900,223 @@ pub fn run_uninstall(opts: &UninstallOptions) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub enum ConfigAction {
+    List { json: bool },
+    Disable(Vec<String>),
+    Enable(Vec<String>),
+    Reset,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigOptions {
+    pub action: ConfigAction,
+    pub config: Option<PathBuf>,
+    pub reload: bool,
+    pub server: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CategoryReport {
+    name: &'static str,
+    enabled: bool,
+    renderer: &'static str,
+    extensions: &'static [&'static str],
+    summary: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigReport {
+    config_path: String,
+    configured: bool,
+    theme: String,
+    watch_clicks: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    disabled: Vec<String>,
+    extra_extensions: Vec<String>,
+    categories: Vec<CategoryReport>,
+}
+
+pub fn apply_config_mutation(cfg: &mut ManagedConfig, action: &ConfigAction) -> Result<Vec<String>, String> {
+    let mut changes = Vec::new();
+    match action {
+        ConfigAction::Disable(targets) => {
+            if targets.is_empty() {
+                return Err("Specify at least one file type or extension to disable (e.g. html, csv, .md)".to_owned());
+            }
+            for raw in targets {
+                let norm = normalize_target(raw)?;
+                if cfg.extra_extensions.remove(&norm) {
+                    changes.push(format!("removed custom extension .{norm}"));
+                } else {
+                    cfg.disabled.insert(norm.clone());
+                    changes.push(format!("disabled {norm}"));
+                }
+            }
+        }
+        ConfigAction::Enable(targets) => {
+            if targets.is_empty() {
+                return Err("Specify at least one file type or extension to enable (e.g. html, csv, prisma)".to_owned());
+            }
+            for raw in targets {
+                let norm = normalize_target(raw)?;
+                let was_disabled = cfg.disabled.remove(&norm);
+                if is_builtin_target(&norm) {
+                    if was_disabled {
+                        changes.push(format!("enabled {norm}"));
+                    } else {
+                        changes.push(format!("{norm} (already enabled)"));
+                    }
+                } else {
+                    cfg.extra_extensions.insert(norm.clone());
+                    changes.push(format!("enabled custom extension .{norm}"));
+                }
+            }
+        }
+        ConfigAction::Reset => {
+            cfg.disabled.clear();
+            cfg.extra_extensions.clear();
+            changes.push("reset all file types to default (all built-in types enabled)".to_owned());
+        }
+        ConfigAction::List { .. } => {}
+    }
+    Ok(changes)
+}
+
+pub fn run_config(opts: &ConfigOptions) -> Result<(), String> {
+    let config_path = match &opts.config {
+        Some(p) => p.clone(),
+        None => default_config_path()?,
+    };
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let parsed = parse_managed_config(&existing);
+
+    if let ConfigAction::List { json } = &opts.action {
+        let cfg = parsed.clone().unwrap_or_else(ManagedConfig::with_defaults);
+        let categories: Vec<CategoryReport> = FILE_CATEGORIES
+            .iter()
+            .map(|c| CategoryReport {
+                name: c.name,
+                enabled: !cfg.disabled.contains(c.name),
+                renderer: c.renderer,
+                extensions: c.extensions,
+                summary: c.summary,
+            })
+            .collect();
+        let report = ConfigReport {
+            config_path: config_path.display().to_string(),
+            configured: parsed.is_some(),
+            theme: cfg.theme.clone(),
+            watch_clicks: cfg.watch_clicks,
+            key: cfg.key.clone(),
+            disabled: cfg.disabled.iter().cloned().collect(),
+            extra_extensions: cfg.extra_extensions.iter().cloned().collect(),
+            categories,
+        };
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        } else {
+            println!("Rex Preview configuration ({}):", report.config_path);
+            if !report.configured {
+                println!("  Status:       not configured (run 'rex-preview setup' first)");
+            } else {
+                println!("  Theme:        {}", report.theme);
+                println!(
+                    "  Cmd+Click:    {}",
+                    if report.watch_clicks { "enabled" } else { "disabled" }
+                );
+                if let Some(ref k) = report.key {
+                    println!("  Picker key:   {k}");
+                }
+            }
+            println!();
+            println!("File categories (disabled types fall back to Rex default):");
+            for c in &report.categories {
+                let mark = if c.enabled { "on " } else { "off" };
+                let exts = if c.extensions.len() > 6 {
+                    format!(
+                        "{}, ... (+{})",
+                        c.extensions[..5].join(", "),
+                        c.extensions.len() - 5
+                    )
+                } else {
+                    c.extensions.join(", ")
+                };
+                println!(
+                    "  [{mark}] {:<10} {:<10} {}",
+                    c.name, c.renderer, exts
+                );
+            }
+            if !report.disabled.is_empty() {
+                println!();
+                println!("Disabled entries:   {}", report.disabled.join(", "));
+            }
+            if !report.extra_extensions.is_empty() {
+                println!();
+                println!("Extra extensions:   {}", report.extra_extensions.join(", "));
+            }
+            println!();
+            println!("Examples:");
+            println!("  rex-preview config disable html csv      # fall back to Rex default for HTML & CSV");
+            println!("  rex-preview config disable .rs           # disable only .rs files");
+            println!("  rex-preview config enable html prisma    # re-enable HTML and add .prisma");
+            println!("  rex-preview config reset                 # restore all default file types");
+        }
+        return Ok(());
+    }
+
+    let mut cfg = parsed.ok_or_else(|| {
+        format!(
+            "Rex Preview is not configured at {}. Run 'rex-preview setup' first.",
+            config_path.display()
+        )
+    })?;
+
+    let changes = apply_config_mutation(&mut cfg, &opts.action)?;
+    let binary_path = match &cfg.binary {
+        Some(b) => PathBuf::from(b),
+        None => resolve_stable_binary(None)?,
+    };
+
+    let backup = existing.clone();
+    let new_block = render_managed_block(&cfg, &binary_path);
+    let new_config = upsert_registration(&existing, &new_block);
+
+    fs::write(&config_path, &new_config)
+        .map_err(|e| format!("Cannot write {}: {e}", config_path.display()))?;
+
+    if let Err(e) = check_rex_config(&config_path) {
+        let _ = fs::write(&config_path, &backup);
+        return Err(format!("{e}\nChanges rolled back."));
+    }
+
+    println!("Updated Rex Preview configuration ({}):", config_path.display());
+    for ch in changes {
+        println!("  - {ch}");
+    }
+    if cfg.disabled.is_empty() {
+        println!("  Disabled: none (all built-in types active)");
+    } else {
+        println!(
+            "  Disabled: {} (handled by Rex default)",
+            cfg.disabled.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
+
+    if opts.reload {
+        match reload_rex(opts.server.as_deref()) {
+            Ok(()) => println!("  Reload:   ok (Rex server reloaded)"),
+            Err(err) => {
+                println!("  Reload:   skipped ({err})");
+                println!("  Note:     Run 'rex config reload' once your Rex server is running.");
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn run_doctor(config: Option<&Path>, _server: Option<&str>) -> Result<(), String> {
     let config_path = match config {
         Some(p) => p.to_path_buf(),
@@ -601,13 +1136,27 @@ pub fn run_doctor(config: Option<&Path>, _server: Option<&str>) -> Result<(), St
         Err(e) => println!("  Lua source:   not found ({e})"),
     }
     println!("  Rex config:   {}", config_path.display());
-    let registered = fs::read_to_string(&config_path)
-        .ok()
-        .map(|s| {
-            s.contains("require(\"rex_preview\")") || s.contains("require('rex_preview')")
-        })
-        .unwrap_or(false);
-    println!("  Registered:   {}", if registered { "yes" } else { "no" });
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let parsed = parse_managed_config(&existing);
+    println!("  Registered:   {}", if parsed.is_some() { "yes" } else { "no" });
+    if let Some(ref cfg) = parsed {
+        if !cfg.disabled.is_empty() {
+            println!(
+                "  Disabled:     {}",
+                cfg.disabled.iter().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        if !cfg.extra_extensions.is_empty() {
+            println!(
+                "  Extra ext:    {}",
+                cfg.extra_extensions
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
     println!(
         "  Module dir:   {} ({})",
         module_dir.display(),

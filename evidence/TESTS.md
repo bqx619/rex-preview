@@ -8,9 +8,10 @@ git 2.98.0, jq 1.7.1. All file rendering is delegated strictly to external CLI r
 formula dependencies. Where `glow`, `delta`, `bat`, or `xan` are absent on the test host,
 tests exercise both explicit missing-tool error reporting and PATH-injected ANSI CLI shims.
 
-- `cargo test --locked --offline`: 6 passed (CJK wrapping + line tracking, ANSI SGR
+- `cargo test --locked --offline`: 7 passed (CJK wrapping + line tracking, ANSI SGR
   modifiers incl. reverse/strikethrough, control/bidi sanitization, file kind detection,
-  missing-tool install hints, and idempotent `init.lua` registration upsert/strip).
+  missing-tool install hints, idempotent `init.lua` registration upsert/strip, and
+  `rex-preview config` parse/disable/enable/reset roundtrip).
 - `cargo build --locked --offline --release`: passed cleanly with zero warnings.
 - `ruby -c Formula/rex-preview.rb` & `sh -n install.sh`: passed cleanly.
 - `python3 tests/renderers.py`: passed (`tools` subcommand, strict missing-tool error
@@ -19,8 +20,9 @@ tests exercise both explicit missing-tool error reporting and PATH-injected ANSI
   for clean/modified/untracked files incl. macOS `/var` -> `/private/var` canonicalization
   & CJK+space names, and binary rejection).
 - `python3 tests/rex_e2e.py`: **all real Rex Server 1.1.0-preview.4 E2E checks passed**:
-  0. `rex-preview setup`, `doctor`, and `uninstall` CLI verified end-to-end (idempotent re-setup,
-     preserves existing `init.lua` bindings, validates via `rex config check`, clean removal).
+  0. `rex-preview setup`, `config` (`disable`/`enable`/`list`/`reset`), `doctor`, and
+     `uninstall` CLI verified end-to-end (idempotent re-setup, preserves existing `init.lua`
+     bindings, validates via `rex config check`, clean removal).
   1. `rex config check --json`: 0 errors, 0 warnings.
   2. `rex block types --json`: `org.rexpreview.file` registered with `options_schema` and all
      rebindable default keys (`j/k/pgdown/pgup/d/m/w/#/t///n/N/y/?/esc/q`).
@@ -37,7 +39,10 @@ tests exercise both explicit missing-tool error reporting and PATH-injected ANSI
   10. `rex config reload` + `server.plugin_restart` verified: plugin restarted cleanly and block
       survived with its latest file restored from persisted `self.state`.
   11. `file://localhost/...%20...#L5` routing and local-vs-remote `host_id` check verified in Rex Lua 5.1.
-  12. `esc` closed the floating preview block cleanly via native `self:close()`, with 0 plugin warnings/errors.
+  12. Live `rex-preview config disable csv` / `enable csv -S <server>` verified: reloading
+      the live server immediately stopped `rex-preview` from handling CSV (falling back to Rex
+      default) and re-enabled it cleanly.
+  13. `esc` closed the floating preview block cleanly via native `self:close()`, with 0 plugin warnings/errors.
 - Remaining client-side note: `terminal.url_clicked` is server-observable; whether macOS Rex.app
   also invokes the OS default opener on Cmd+Click depends on Rex client behavior/settings.
 

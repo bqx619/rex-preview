@@ -8,6 +8,7 @@ local BIN = SETTINGS.binary or "rex-preview"
 local DEFAULT_THEME = SETTINGS.theme or "dark"
 local WATCH_CLICKS = SETTINGS.watch_clicks ~= false
 local BOUNDS = SETTINGS.bounds
+local DISABLED = SETTINGS.disabled
 local EXTRA_EXT = SETTINGS.extra_extensions
 
 local THIS_DIR = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*[/\\])") or ""
@@ -627,6 +628,7 @@ if WATCH_CLICKS and router and type(rex.on) == "function" then
     local ok, err = router.open(ctx, url, {
       active_map = plugin_active,
       bounds = BOUNDS,
+      disabled = DISABLED,
       extra_extensions = EXTRA_EXT,
       from_plugin = true,
     })

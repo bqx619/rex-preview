@@ -6,29 +6,32 @@ local M = {}
 M.FLAVOR = "org.rexpreview.file"
 M.DEFAULT_BOUNDS = { 0.08, 0.06, 0.84, 0.88 }
 
-local SUPPORTED_EXT = {
-  md = true, markdown = true, mdx = true,
-  diff = true, patch = true,
-  txt = true, text = true, log = true,
-  json = true, jsonc = true,
-  yaml = true, yml = true, toml = true,
-  csv = true, tsv = true,
-  html = true, htm = true, xml = true, svg = true,
-  ini = true, conf = true, cfg = true,
-  rs = true, ts = true, tsx = true, js = true, jsx = true, mjs = true, cjs = true,
-  py = true, go = true, lua = true,
-  sh = true, bash = true, zsh = true, fish = true,
-  c = true, h = true, cpp = true, cc = true, hpp = true,
-  java = true, kt = true, swift = true, rb = true, php = true,
-  sql = true, css = true, scss = true, vue = true, svelte = true,
-  zig = true, nix = true, tf = true, proto = true, graphql = true,
+local EXT_CATEGORY = {
+  md = "markdown", markdown = "markdown", mdx = "markdown",
+  diff = "diff", patch = "diff",
+  json = "json", jsonc = "json",
+  csv = "csv", tsv = "csv",
+  html = "html", htm = "html",
+  yaml = "yaml", yml = "yaml",
+  toml = "toml",
+  log = "log",
+  txt = "text", text = "text",
+  rs = "code", ts = "code", tsx = "code", js = "code", jsx = "code", mjs = "code", cjs = "code",
+  py = "code", go = "code", lua = "code",
+  sh = "code", bash = "code", zsh = "code", fish = "code",
+  c = "code", h = "code", cpp = "code", cc = "code", hpp = "code",
+  java = "code", kt = "code", swift = "code", rb = "code", php = "code",
+  sql = "code", css = "code", scss = "code", xml = "code", svg = "code",
+  vue = "code", svelte = "code", zig = "code", nix = "code", tf = "code",
+  proto = "code", graphql = "code", ini = "code", conf = "code", cfg = "code",
 }
 
-local SUPPORTED_NAMES = {
-  makefile = true, dockerfile = true, justfile = true,
-  rakefile = true, gemfile = true, podfile = true, vagrantfile = true,
-  readme = true, changelog = true, license = true, copying = true, authors = true, notice = true,
-  [".gitignore"] = true, [".gitattributes"] = true, [".editorconfig"] = true,
+local NAME_CATEGORY = {
+  makefile = "code", dockerfile = "code", justfile = "code",
+  rakefile = "code", gemfile = "code", podfile = "code", vagrantfile = "code",
+  [".gitignore"] = "code", [".gitattributes"] = "code", [".editorconfig"] = "code",
+  readme = "text", changelog = "text", license = "text", copying = "text",
+  authors = "text", notice = "text",
 }
 
 local cached_host_id = nil
@@ -169,26 +172,73 @@ function M.decode_url(value)
   return M.normalize_path(clean), colon_line
 end
 
-function M.supported(path, extra_ext)
-  if type(path) ~= "string" or path == "" then return false end
-  local name = path:match("([^/]+)$") or ""
-  local lower = name:lower()
-  if lower == ".env" or lower:sub(1, 5) == ".env." then
-    return true
+local function normalize_entry(item)
+  if type(item) ~= "string" then return nil end
+  local lower = item:lower()
+  if lower == ".env" or lower == "env" or lower == ".env.*" then return "env" end
+  if lower == ".gitignore" or lower == ".gitattributes" or lower == ".editorconfig" then
+    return lower
   end
-  if SUPPORTED_NAMES[lower] then
-    return true
-  end
-  local ext = lower:match("%.([^%.]+)$")
-  if not ext then return false end
-  if SUPPORTED_EXT[ext] then return true end
-  if type(extra_ext) == "table" then
-    if extra_ext[ext] then return true end
-    for _, item in ipairs(extra_ext) do
-      if type(item) == "string" and item:lower():gsub("^%.", "") == ext then
-        return true
-      end
+  return lower:gsub("^%.", "")
+end
+
+local function build_set(list)
+  local set = {}
+  if type(list) ~= "table" then return set end
+  for k, v in pairs(list) do
+    if type(k) == "number" and type(v) == "string" then
+      local norm = normalize_entry(v)
+      if norm and norm ~= "" then set[norm] = true end
+    elseif type(k) == "string" and v == true then
+      local norm = normalize_entry(k)
+      if norm and norm ~= "" then set[norm] = true end
     end
+  end
+  return set
+end
+
+function M.file_category(path)
+  if type(path) ~= "string" or path == "" then return nil, nil, nil end
+  local name = (path:match("([^/]+)$") or ""):lower()
+  if name == ".env" or name:sub(1, 5) == ".env." then
+    return "env", "env", name
+  end
+  if NAME_CATEGORY[name] then
+    return NAME_CATEGORY[name], nil, name
+  end
+  local ext = name:match("%.([^%.]+)$")
+  if ext and EXT_CATEGORY[ext] then
+    return EXT_CATEGORY[ext], ext, name
+  end
+  return nil, ext, name
+end
+
+--- Checks whether `path` is supported and not disabled.
+--- `filter` may be `{ disabled = {...}, extra_extensions = {...} }` or a plain
+--- list of extra extensions for backward compatibility.
+function M.supported(path, filter)
+  if type(path) ~= "string" or path == "" then return false end
+  local disabled_list = nil
+  local extra_list = nil
+  if type(filter) == "table" then
+    if filter.disabled ~= nil or filter.extra_extensions ~= nil then
+      disabled_list = filter.disabled
+      extra_list = filter.extra_extensions
+    else
+      extra_list = filter
+    end
+  end
+
+  local category, ext, name = M.file_category(path)
+  local disabled = build_set(disabled_list)
+  if (category and disabled[category]) or (ext and disabled[ext]) or (name and disabled[name]) then
+    return false
+  end
+
+  if category then return true end
+  if ext then
+    local extra = build_set(extra_list)
+    if extra[ext] then return true end
   end
   return false
 end
@@ -369,8 +419,11 @@ function M.open(ctx, value, opts)
   if is_directory(path) then
     return nil, "Directories are not previewed here"
   end
-  if not opts.allow_any and not M.supported(path, opts.extra_extensions) then
-    return nil, "Unsupported file type: " .. (path:match("([^/]+)$") or path)
+  if not opts.allow_any and not M.supported(path, {
+    disabled = opts.disabled,
+    extra_extensions = opts.extra_extensions,
+  }) then
+    return nil, "Unsupported or disabled file type: " .. (path:match("([^/]+)$") or path)
   end
 
   local active = opts.active_map
@@ -494,7 +547,7 @@ function M.open(ctx, value, opts)
   return { block_id = target, layer_id = layer.layer_id, reused = false, path = path, line = line }
 end
 
-function M.list_cwd_files(ctx, extra_ext)
+function M.list_cwd_files(ctx, filter)
   if not rex or not rex.fs or not rex.fs.list then return nil, nil end
   local src = M.resolve_source(ctx)
   if not src or not src.block_id or M.is_remote_block(src.listed) then return nil, nil end
@@ -506,7 +559,7 @@ function M.list_cwd_files(ctx, extra_ext)
   for _, e in ipairs(entries) do
     if e.kind == "file" and type(e.name) == "string" then
       local full = M.normalize_path(cwd .. "/" .. e.name)
-      if full and M.supported(full, extra_ext) then
+      if full and M.supported(full, filter) then
         items[#items + 1] = {
           id = full,
           title = e.name,

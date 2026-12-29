@@ -4,7 +4,10 @@ mod tools;
 
 use ansi::{Ink, Span, ansi_to_rows, sanitize};
 use serde::Serialize;
-use setup::{SetupOptions, UninstallOptions, run_doctor, run_setup, run_uninstall};
+use setup::{
+    ConfigAction, ConfigOptions, SetupOptions, UninstallOptions, run_config, run_doctor,
+    run_setup, run_uninstall,
+};
 use std::{
     env, fs,
     io::Read,
@@ -249,10 +252,16 @@ fn print_usage() {
         "rex-preview {} — Read-only floating file previews for Rex custom blocks\n\n\
 Usage:\n  \
 rex-preview setup [OPTIONS]         Configure Rex Preview in Rex and reload\n  \
+rex-preview config <SUBCMD>         Enable, disable, or inspect supported file types\n  \
 rex-preview uninstall [OPTIONS]     Remove Rex Preview from Rex and reload\n  \
 rex-preview doctor [OPTIONS]        Inspect Rex config and available renderers\n  \
 rex-preview tools                   Print detected CLI renderers as JSON\n  \
 rex-preview render ABSOLUTE_FILE WIDTH [auto|diff|raw] [dark|light] [--line-numbers] [--no-wrap]\n\n\
+Config subcommands:\n  \
+rex-preview config list [--json]            Show categories, disabled types, and settings\n  \
+rex-preview config disable <TYPE|EXT>...    Disable preview (fall back to Rex default)\n  \
+rex-preview config enable <TYPE|EXT>...     Enable a category/extension or add a custom one\n  \
+rex-preview config reset                    Restore all default file types\n\n\
 Setup options:\n  \
 --config PATH          Target Rex init.lua path (default: $REX_CONFIG or ~/.config/rex/init.lua)\n  \
 --lua-dir DIR          Source directory containing Lua plugin files\n  \
@@ -406,6 +415,72 @@ fn run_doctor_cli(args: &[String]) -> i32 {
     }
 }
 
+fn run_config_cli(args: &[String]) -> i32 {
+    let mut config: Option<PathBuf> = None;
+    let mut server: Option<String> = None;
+    let mut reload = true;
+    let mut json = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+
+    while i < args.len() {
+        let a = args[i].as_str();
+        let res: Result<(), String> = match a {
+            "-h" | "--help" => {
+                print_usage();
+                return 0;
+            }
+            "--json" => {
+                json = true;
+                Ok(())
+            }
+            "--no-reload" => {
+                reload = false;
+                Ok(())
+            }
+            "--config" => {
+                next_flag_value(args, &mut i, a).map(|v| config = Some(PathBuf::from(v)))
+            }
+            "-S" | "--server" => next_flag_value(args, &mut i, a).map(|v| server = Some(v)),
+            s if s.starts_with('-') => Err(format!("Unknown config option: {s}")),
+            _ => {
+                positional.push(a.to_owned());
+                Ok(())
+            }
+        };
+        if let Err(e) = res {
+            eprintln!("Error: {e}");
+            return 2;
+        }
+        i += 1;
+    }
+
+    let action = match positional.first().map(String::as_str) {
+        None | Some("list" | "ls" | "show" | "status") => ConfigAction::List { json },
+        Some("disable" | "off" | "ignore") => ConfigAction::Disable(positional[1..].to_vec()),
+        Some("enable" | "on" | "allow") => ConfigAction::Enable(positional[1..].to_vec()),
+        Some("reset") => ConfigAction::Reset,
+        Some(other) => {
+            eprintln!("Unknown config subcommand: {other} (expected: list, disable, enable, reset)");
+            return 2;
+        }
+    };
+
+    let opts = ConfigOptions {
+        action,
+        config,
+        reload,
+        server,
+    };
+    match run_config(&opts) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            1
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -425,6 +500,7 @@ fn main() {
             return;
         }
         Some("setup") => std::process::exit(run_setup_cli(&args[2..])),
+        Some("config") => std::process::exit(run_config_cli(&args[2..])),
         Some("uninstall") => std::process::exit(run_uninstall_cli(&args[2..])),
         Some("doctor") => std::process::exit(run_doctor_cli(&args[2..])),
         Some("render") => {}
@@ -567,5 +643,43 @@ mod tests {
         let (stripped_legacy, removed_legacy) = setup::strip_registration(&legacy);
         assert!(removed_legacy);
         assert_eq!(stripped_legacy, user_cfg);
+    }
+
+    #[test]
+    fn config_parse_disable_enable_and_reset_roundtrip() {
+        let initial = "-- user line\n-- rex-preview:start\nrequire(\"rex_preview\").setup({\n  binary = \"/opt/homebrew/bin/rex-preview\",\n  theme = \"light\",\n  watch_clicks = false,\n  key = \"cmd+shift+p\",\n})\n-- rex-preview:end\n";
+        let mut cfg = setup::parse_managed_config(initial).expect("parsed");
+        assert_eq!(cfg.theme, "light");
+        assert!(!cfg.watch_clicks);
+        assert_eq!(cfg.key.as_deref(), Some("cmd+shift+p"));
+
+        setup::apply_config_mutation(
+            &mut cfg,
+            &ConfigAction::Disable(vec!["HTML".into(), "csv".into(), ".rs".into()]),
+        )
+        .unwrap();
+        assert!(cfg.disabled.contains("html"));
+        assert!(cfg.disabled.contains("csv"));
+        assert!(cfg.disabled.contains("rs"));
+
+        setup::apply_config_mutation(
+            &mut cfg,
+            &ConfigAction::Enable(vec!["html".into(), "prisma".into()]),
+        )
+        .unwrap();
+        assert!(!cfg.disabled.contains("html"));
+        assert!(cfg.extra_extensions.contains("prisma"));
+
+        let rendered = setup::render_managed_block(&cfg, Path::new("/opt/homebrew/bin/rex-preview"));
+        let reparsed = setup::parse_managed_config(&rendered).expect("reparsed");
+        assert_eq!(reparsed.theme, "light");
+        assert!(!reparsed.watch_clicks);
+        assert_eq!(reparsed.key.as_deref(), Some("cmd+shift+p"));
+        assert!(reparsed.disabled.contains("csv") && reparsed.disabled.contains("rs"));
+        assert!(reparsed.extra_extensions.contains("prisma"));
+
+        let mut cfg2 = reparsed;
+        setup::apply_config_mutation(&mut cfg2, &ConfigAction::Reset).unwrap();
+        assert!(cfg2.disabled.is_empty() && cfg2.extra_extensions.is_empty());
     }
 }

@@ -37,6 +37,7 @@ local function invoke_file(ctx, value, extra_opts)
   local call_opts = {
     active_map = active,
     bounds = (extra_opts and extra_opts.bounds) or saved_opts.bounds or router.DEFAULT_BOUNDS,
+    disabled = (extra_opts and extra_opts.disabled) or saved_opts.disabled,
     extra_extensions = (extra_opts and extra_opts.extra_extensions) or saved_opts.extra_extensions,
     mode = extra_opts and extra_opts.mode,
     allow_any = extra_opts and extra_opts.allow_any,
@@ -60,6 +61,9 @@ function M.setup(opts)
     watch_clicks = watch_clicks,
     bounds = opts.bounds or router.DEFAULT_BOUNDS,
   }
+  if type(opts.disabled) == "table" then
+    settings.disabled = opts.disabled
+  end
   if type(opts.extra_extensions) == "table" then
     settings.extra_extensions = opts.extra_extensions
   end
@@ -105,7 +109,10 @@ function M.setup(opts)
       if not (rex.ui and rex.ui.pick) then
         error("Interactive picker requires Rex client UI", 0)
       end
-      local cwd, items = router.list_cwd_files(ctx, saved_opts.extra_extensions)
+      local cwd, items = router.list_cwd_files(ctx, {
+        disabled = saved_opts.disabled,
+        extra_extensions = saved_opts.extra_extensions,
+      })
       if not items or #items == 0 then
         error("No supported files found in " .. tostring(cwd or "current directory"), 0)
       end

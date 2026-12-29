@@ -80,7 +80,7 @@ assert(M.decode_url("file://separate-host/tmp/a.md") == nil)
 assert(M.decode_url("file:///tmp/a%00.md") == nil)
 assert(M.normalize_path("/a/b/../c/./d.md") == "/a/c/d.md")
 
--- 2. File type support
+-- 2. File type support & per-type disable/enable filtering
 assert(M.supported("/tmp/.env.local"))
 assert(M.supported("/tmp/report.html"))
 assert(M.supported("/tmp/main.rs"))
@@ -88,6 +88,12 @@ assert(M.supported("/tmp/data.json"))
 assert(M.supported("/tmp/metrics.csv"))
 assert(M.supported("/tmp/Makefile"))
 assert(not M.supported("/tmp/archive.bin"))
+assert(not M.supported("/tmp/report.html", { disabled = { "html" } }))
+assert(not M.supported("/tmp/report.htm", { disabled = { "html" } }))
+assert(not M.supported("/tmp/metrics.tsv", { disabled = { "csv" } }))
+assert(not M.supported("/tmp/main.rs", { disabled = { "rs" } }))
+assert(M.supported("/tmp/app.py", { disabled = { "rs" } }))
+assert(M.supported("/tmp/schema.prisma", { extra_extensions = { "prisma" } }))
 
 -- 3. Setup registers plugin & actions without registering rex.on in init.lua
 M.setup({ binary = "/tmp/rex-preview" })
