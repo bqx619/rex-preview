@@ -153,7 +153,7 @@ jobs:
 
             def caveats
               <<~EOS
-                Configure Rex Preview in Rex with one command:
+                Refresh the Rex plugin after installing or upgrading, then press Cmd+Shift+Y in a terminal.
                   rex-preview setup
 
                 Enable or disable specific file types (disabled types fall back to Rex default):
