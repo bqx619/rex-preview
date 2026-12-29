@@ -21,7 +21,20 @@ pub enum ExecError {
 impl ExecError {
     pub fn message(&self) -> String {
         match self {
-            Self::NotFound(p) => format!("{p} is not available"),
+            Self::NotFound(p) => {
+                let brew_pkg = match p.as_str() {
+                    "glow" => Some("glow"),
+                    "delta" => Some("git-delta"),
+                    "bat" => Some("bat"),
+                    "jq" => Some("jq"),
+                    _ => None,
+                };
+                if let Some(pkg) = brew_pkg {
+                    format!("{p} is not installed (run: brew install {pkg})")
+                } else {
+                    format!("{p} is not installed")
+                }
+            }
             Self::Failed { program, stderr } => {
                 let detail = stderr.trim();
                 if detail.is_empty() {

@@ -1,7 +1,7 @@
-File Type,Primary Tool,Fallback,Features
-Markdown,glow,bat / builtin,"Headings, tables, code fences"
-Diff / Patch,delta,bat / builtin,"Git HEAD diff, hunk colors"
-JSON,jq,builtin JSON,"Pretty-print, syntax colors"
-CSV / TSV,builtin table,raw text,"Aligned Unicode grid"
-.env / .env.*,bat DotENV,builtin DotENV,"Order-preserving, masked by default"
-Source Code,bat,builtin,"Syntax highlight, line jump :line"
+File Type,Renderer,Features
+Markdown,glow,"Headings, tables, code fences"
+Diff / Patch,git-delta,"Git HEAD diff, word-level colors"
+JSON,jq,"Pretty-print, ANSI syntax colors"
+CSV / TSV,table,"Aligned Unicode grid"
+.env / .env.*,bat DotENV,"Order-preserving, masked by default"
+Source Code,bat,"Syntax highlight, line jump :line"

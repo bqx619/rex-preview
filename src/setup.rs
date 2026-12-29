@@ -465,10 +465,10 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     if !missing.is_empty() {
         println!();
         println!(
-            "Optional CLI renderers not found on PATH: {}",
+            "Warning: required CLI renderers missing from PATH: {}",
             missing.join(", ")
         );
-        println!("Built-in renderers work out of the box. For enhanced output:");
+        println!("Install them with:");
         println!("  brew install glow git-delta bat jq");
     }
 
@@ -638,7 +638,7 @@ pub fn run_doctor(config: Option<&Path>, _server: Option<&str>) -> Result<(), St
                 t.version.as_deref().unwrap_or("available")
             );
         } else {
-            println!("  [--] {:<6} not installed (built-in fallback active)", t.name);
+            println!("  [!!] {:<6} missing (install via Homebrew)", t.name);
         }
     }
     Ok(())

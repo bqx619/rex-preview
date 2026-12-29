@@ -54,23 +54,8 @@ impl Ink {
         self
     }
 
-    pub fn italic(mut self) -> Self {
-        self.italic = true;
-        self
-    }
-
-    pub fn underline(mut self) -> Self {
-        self.underline = true;
-        self
-    }
-
     pub fn dim(mut self) -> Self {
         self.dim = true;
-        self
-    }
-
-    pub fn bg(mut self, color: &str) -> Self {
-        self.bg = Some(color.to_owned());
         self
     }
 }

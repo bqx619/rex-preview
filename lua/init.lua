@@ -59,7 +59,6 @@ function M.setup(opts)
     theme = opts.theme or "dark",
     watch_clicks = watch_clicks,
     bounds = opts.bounds or router.DEFAULT_BOUNDS,
-    renderer = opts.renderer or "auto",
   }
   if type(opts.extra_extensions) == "table" then
     settings.extra_extensions = opts.extra_extensions

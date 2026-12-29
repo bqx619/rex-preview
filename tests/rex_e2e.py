@@ -8,6 +8,7 @@ plugin reload survival, and automatic plugin-level terminal.url_clicked attachme
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,27 @@ def main():
             cp = run_cmd(["rex", "-S", endpoint, *args], check=check)
             return json.loads(cp.stdout) if parse_json else cp.stdout
 
+        # Prepare CLI renderer shims ONLY for tools not installed on the test host
+        # so the isolated Rex server exercises real glow/delta/bat/jq delegation.
+        shim_dir = tmp / "shims"
+        shim_dir.mkdir()
+        shim_scripts = {
+            "glow": (
+                'for a in "$@"; do if [ "$a" = "--images=false" ]; then echo "Error: unknown flag: --images" >&2; exit 1; fi; done\n'
+                'printf "\\033[1;36m" && cat && printf "\\033[0m"\n'
+            ),
+            "delta": 'printf "\\033[32m" && cat && printf "\\033[0m"\n',
+            "bat": 'printf "\\033[33m" && cat && printf "\\033[0m"\n',
+            "jq": 'printf "\\033[36m" && cat && printf "\\033[0m"\n',
+        }
+        for name, body in shim_scripts.items():
+            if not shutil.which(name):
+                sf = shim_dir / name
+                sf.write_text("#!/bin/sh\n" + body)
+                sf.chmod(sf.stat().st_mode | stat.S_IXUSR)
+        srv_env = dict(os.environ)
+        srv_env["PATH"] = f"{shim_dir}:{os.environ.get('PATH', '')}"
+
         log_file = open(log_path, "w")
         server = subprocess.Popen(
             [
@@ -111,6 +133,7 @@ def main():
             ],
             stdout=log_file,
             stderr=subprocess.STDOUT,
+            env=srv_env,
         )
         try:
             for _ in range(50):
@@ -196,7 +219,7 @@ def main():
             )
             assert "Scroll" in screen and "Close" in screen, f"Footer missing:\n{screen}"
             st = rex("block", "call", "-s", sid, "-b", preview_id, "status", parse_json=True)
-            assert st["kind"] == "markdown" and st["rows"] > 5
+            assert st["kind"] == "markdown" and st["renderer"] == "glow" and st["rows"] > 5
             print(f"OK 5/12: real capture verified Markdown UI (renderer={st['renderer']}, rows={st['rows']})")
 
             # 6. Test interactive keyboard actions: raw mode `m`, line numbers `#`, help `?`, search, Esc dismiss

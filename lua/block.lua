@@ -6,7 +6,6 @@
 local SETTINGS = rex.settings or {}
 local BIN = SETTINGS.binary or "rex-preview"
 local DEFAULT_THEME = SETTINGS.theme or "dark"
-local DEFAULT_RENDERER = SETTINGS.renderer or "auto"
 local WATCH_CLICKS = SETTINGS.watch_clicks ~= false
 local BOUNDS = SETTINGS.bounds
 local EXTRA_EXT = SETTINGS.extra_extensions
@@ -28,15 +27,21 @@ end
 local router = load_router()
 local style_fn = rex.tui.style
 
--- Resolve login shell PATH once so Homebrew/mise/cargo tools (glow, delta, bat, jq)
--- are always found even when Rex Server is launched from Rex.app.
-local LOGIN_PATH = nil
+-- Merge server PATH with login shell PATH once so Homebrew/mise/cargo tools
+-- (glow, delta, bat, jq) are found even when Rex Server is launched by Rex.app,
+-- while still respecting explicit server PATH overrides.
+local EXEC_PATH = os.getenv("PATH") or ""
 if rex.exec and type(rex.exec.login_path) == "function" then
   local ok, p = pcall(rex.exec.login_path)
   if ok and type(p) == "string" and p ~= "" then
-    LOGIN_PATH = p
+    if EXEC_PATH == "" then
+      EXEC_PATH = p
+    elseif not EXEC_PATH:find(p, 1, true) then
+      EXEC_PATH = EXEC_PATH .. ":" .. p
+    end
   end
 end
+if EXEC_PATH == "" then EXEC_PATH = nil end
 
 -- Adaptive chrome styles using Rex 1.1.0-preview.4 light/dark color tables.
 local CHROME = {
@@ -288,13 +293,10 @@ local function refresh(b)
   if b.state.line_numbers then
     argv[#argv + 1] = "--line-numbers"
   end
-  if DEFAULT_RENDERER == "builtin" then
-    argv[#argv + 1] = "--renderer=builtin"
-  end
 
   local exec_opts = { timeout = 8 }
-  if LOGIN_PATH then
-    exec_opts.env = { PATH = LOGIN_PATH }
+  if EXEC_PATH then
+    exec_opts.env = { PATH = EXEC_PATH }
   end
 
   local reply, exec_err = rex.exec(argv, exec_opts)
@@ -659,7 +661,7 @@ end
 rex.block_type{
   name = "org.rexpreview.file",
   title = "Preview",
-  description = "Read-only floating file preview with multi-tool rendering (glow, delta, bat, jq, builtin)",
+  description = "Read-only floating file preview powered by glow, delta, bat, and jq",
   options = {
     path = "string?",
     line = "integer?",
