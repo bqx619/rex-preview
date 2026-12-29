@@ -1,0 +1,120 @@
+[
+  {
+    "defaultPrevented": false,
+    "target": null,
+    "type": "load"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "pointermove"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "mousemove"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "pointerdown"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "mousedown"
+  },
+  {
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967305",
+      "id": "",
+      "tag": "body"
+    },
+    "type": "blur"
+  },
+  {
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "focus"
+  },
+  {
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967305",
+      "id": "",
+      "tag": "body"
+    },
+    "type": "focusout"
+  },
+  {
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "focusin"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "pointerup"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "mouseup"
+  },
+  {
+    "clientX": 55,
+    "clientY": 180.60000038146973,
+    "defaultPrevented": false,
+    "target": {
+      "handle": "4294967318",
+      "id": "filter",
+      "tag": "button"
+    },
+    "type": "click"
+  }
+]

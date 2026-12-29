@@ -1,0 +1,48 @@
+# Test Receipt
+
+## 2026-12-29 (v0.2.0 — macOS Apple Silicon + live isolated Rex 1.1.0-preview.4)
+
+Environment: macOS arm64, Rust 1.101.0, Rex Server 1.1.0-preview.4 (API revision 69),
+git 2.98.0, jq 1.7.1 (`glow`, `delta`, `bat` absent on host; tested via both built-in
+renderers and PATH-injected CLI shims simulating glow v2 flag retry, delta, and bat).
+
+- `cargo test --locked --offline`: 10 passed (env order/comment masking, fail-closed syntax
+  errors, CJK wrapping + line tracking, ANSI SGR modifiers incl. reverse/strikethrough,
+  control/bidi sanitization, built-in Markdown/JSON/CSV, file kind detection, and
+  idempotent `init.lua` registration upsert/strip).
+- `cargo build --locked --offline --release`: passed cleanly with zero warnings.
+- `ruby -c Formula/rex-preview.rb` & `sh -n install.sh`: passed cleanly.
+- `python3 tests/renderers.py`: passed (`tools` subcommand, built-in + simulated `glow`/`delta`/`bat`,
+  real `jq` + built-in JSON, CSV Unicode grid, HTML source preview with no-browser notice,
+  Git HEAD diff for clean/modified/untracked files incl. macOS `/var` -> `/private/var`
+  canonicalization & CJK+space names, `.env` masking/reveal/diff-refusal/symlink-masking/fail-closed,
+  and binary rejection).
+- `python3 tests/rex_e2e.py`: **all real Rex Server 1.1.0-preview.4 E2E checks passed**:
+  0. `rex-preview setup`, `doctor`, and `uninstall` CLI verified end-to-end (idempotent re-setup,
+     preserves existing `init.lua` bindings, validates via `rex config check`, clean removal).
+  1. `rex config check --json`: 0 errors, 0 warnings.
+  2. `rex block types --json`: `org.rexpreview.file` registered with `options_schema` and all
+     rebindable default keys (`j/k/pgdown/pgup/d/m/v/w/#/t///n/N/y/?/esc/q`).
+  3. Automatic server-managed plugin subscription (`session.attach_all` in `block.lua`) verified
+     without any external `watch.lua` process.
+  4. `rex do rex_preview_open` created floating layer (`kind == "floating"`) and accepted local
+     `host_id` (fixing the v0.1.0 bug that rejected every local block with `host_id`).
+  5. `rex capture` verified real rendered header bar, Markdown table/code block, and footer hints.
+  6. Real `rex send-key` dispatch verified: `m` (raw), `shift+3` (`#` line numbers), `shift+/` (`?` help),
+     `search` method, and layered `esc` dismissal.
+  7. Floating layer reuse verified when switching to CSV table and `src/main.rs:40` line jump.
+  8. `.env` security verified on real captured frame (`[MASKED]` -> `v` `[REVEALED]` -> `r` `[MASKED]` -> `d` blocked).
+  9. Real Git diff toggle (`d`) verified on a modified tracked file.
+  10. `rex config reload` + `server.plugin_restart` verified: plugin restarted cleanly, block
+      survived via persisted `self.state` (taking precedence over initial creation `self.options`),
+      and previously revealed `.env` was forcibly re-masked.
+  11. `file://localhost/...%20...#L5` routing and local-vs-remote `host_id` check verified in Rex Lua 5.1.
+  12. `esc` closed the floating preview block cleanly via native `self:close()`, with 0 plugin warnings/errors.
+- Remaining client-side note: `terminal.url_clicked` is server-observable; whether macOS Rex.app
+  also invokes the OS default opener on Cmd+Click depends on Rex client behavior/settings.
+
+## 2026-12-28 (v0.1.0 baseline)
+
+- Prior Linux x86_64 receipt retained: Blitsen 0.2.8 native headless HTML experiment verified
+  module `addEventListener` pointer click (`evidence/html-before.png`, `evidence/html-after.png`,
+  `evidence/html-positive-events.json`, `evidence/html-inline-result.json`).

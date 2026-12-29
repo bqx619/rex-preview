@@ -1,0 +1,211 @@
+"""Lua 5.1 contract tests for router.lua, init.lua, and block.lua (requires lupa)."""
+import sys
+from pathlib import Path
+
+try:
+    from lupa.lua51 import LuaRuntime
+except ImportError:
+    print("SKIP tests/lua_contract.py: optional Python package 'lupa' is not installed (run tests/rex_e2e.py for real Rex Lua 5.1 verification)")
+    sys.exit(0)
+
+root = Path(__file__).resolve().parents[1]
+lua = LuaRuntime(unpack_returned_tuples=True)
+lua.globals().REPO_LUA = str(root / "lua") + "/"
+
+lua.execute(r'''
+package.path = REPO_LUA .. "?.lua;" .. package.path
+calls = {}
+events = {}
+rex = {
+  fs = {
+    exists = function(_) return false end,
+    home_dir = function() return "/Users/tester" end,
+    stat = function(_) return { kind = "file" } end,
+  },
+}
+local host_id = "local-host-uuid"
+function rex.call(name, args)
+  table.insert(calls, { name = name, args = args })
+  if name == "server.status" then
+    return { host_id = host_id }
+  end
+  if name == "session.list_blocks" then
+    local list = {
+      { block_id = "block:source", window_id = "window:1", host_id = host_id, placement = "placed" },
+      { block_id = "block:remote", window_id = "window:1", host_id = "remote-host-uuid", placement = "placed" },
+    }
+    if preview_open then
+      table.insert(list, {
+        block_id = "block:preview",
+        window_id = "window:1",
+        layer_id = "layer:1",
+        flavor = "org.rexpreview.file",
+        host_id = host_id,
+        placement = "placed",
+      })
+    end
+    return { blocks = list }
+  end
+  if name == "com.superlogical.terminal.process" then
+    return { foreground = { cwd = "/Users/tester/proj" }, home = "/Users/tester" }
+  end
+  if name == "session.new_layer" then
+    preview_open = true
+    return { block_ids = { "block:preview" }, layer_id = "layer:1" }
+  end
+  if name == "session.set_layer_state" then
+    return { revision = 2 }
+  end
+  if name == "block.method" then
+    return { ok = true }
+  end
+  return { ok = true }
+end
+function rex.plugin(args) plugin = args end
+function rex.action(args) actions = actions or {}; actions[args.name] = args end
+function rex.on(name, fn) events[name] = fn end
+''')
+
+m = lua.execute((root / "lua/init.lua").read_text())
+lua.globals().M = m
+
+lua.execute(r'''
+-- 1. URL / path / location parsing
+local p, ln = M.decode_url("file:///tmp/report%20test.md#L42")
+assert(p == "/tmp/report test.md" and ln == 42)
+p, ln = M.decode_url("/tmp/src/main.rs:12:4")
+assert(p == "/tmp/src/main.rs" and ln == 12)
+assert(M.decode_url("https://example.org/a.md") == nil)
+assert(M.decode_url("file://separate-host/tmp/a.md") == nil)
+assert(M.decode_url("file:///tmp/a%00.md") == nil)
+assert(M.normalize_path("/a/b/../c/./d.md") == "/a/c/d.md")
+
+-- 2. File type support
+assert(M.supported("/tmp/.env.local"))
+assert(M.supported("/tmp/report.html"))
+assert(M.supported("/tmp/main.rs"))
+assert(M.supported("/tmp/data.json"))
+assert(M.supported("/tmp/metrics.csv"))
+assert(M.supported("/tmp/Makefile"))
+assert(not M.supported("/tmp/archive.bin"))
+
+-- 3. Setup registers plugin & actions without registering rex.on in init.lua
+M.setup({ binary = "/tmp/rex-preview" })
+assert(plugin.module == "rex_preview.block")
+assert(plugin.settings.watch_clicks == true)
+assert(actions["rex_preview_open"] ~= nil)
+assert(actions["rex_preview_pick"] ~= nil)
+assert(events["terminal.url_clicked"] == nil)
+
+-- 4. Watch routes local clicks (including host_id == server.status.host_id!), ignores https and remote blocks
+M.watch()
+local ctx = { session_id = "session:1", block_id = "block:source" }
+events["terminal.url_clicked"](ctx, { url = "file:///tmp/report.md#L7" })
+local saw_new_layer = false
+for _, c in ipairs(calls) do
+  if c.name == "session.new_layer" then
+    saw_new_layer = true
+    assert(c.args.layout.block.flavor == "org.rexpreview.file")
+    assert(c.args.layout.block.options.path == "/tmp/report.md")
+    assert(c.args.layout.block.options.line == 7)
+    assert(c.args.window_id == "window:1")
+  end
+end
+assert(saw_new_layer)
+
+-- 5. Reuse existing floating preview + raise/unminimize via session.set_layer_state
+local before_reuse = #calls
+events["terminal.url_clicked"](ctx, { url = "relative/note.txt:5" })
+local reused_method, raised_layer = false, false
+for i = before_reuse + 1, #calls do
+  if calls[i].name == "block.method" and calls[i].args.args.path == "/Users/tester/proj/relative/note.txt" then
+    reused_method = true
+    assert(calls[i].args.args.line == 5)
+  end
+  if calls[i].name == "session.set_layer_state" and calls[i].args.focus == true then
+    raised_layer = true
+  end
+end
+assert(reused_method and raised_layer)
+
+-- 6. Reject remote host block (host_id ~= local host_id)
+local r_ok, r_err = M.open({ session_id = "session:1", block_id = "block:remote" }, "/tmp/report.md")
+assert(r_ok == nil and r_err:find("Remote"))
+
+-- 7. Ignore external URLs
+local before_ext = #calls
+events["terminal.url_clicked"](ctx, { url = "https://example.net/file.md" })
+assert(#calls == before_ext)
+
+-- 8. Close clears active tracking
+preview_open = false
+events["block_closed"](ctx, { block_id = "block:preview" })
+local before_reopen = #calls
+events["terminal.url_clicked"](ctx, { url = "~/notes.md" })
+local reopened = false
+for i = before_reopen + 1, #calls do
+  if calls[i].name == "session.new_layer" then
+    assert(calls[i].args.layout.block.options.path == "/Users/tester/notes.md")
+    reopened = true
+  end
+end
+assert(reopened)
+''')
+
+# Exercise block.lua methods, .env reveal/re-mask, search, and close
+lua.execute(r'''
+calls = {}
+rex.settings = { binary = "/tmp/rex-preview", theme = "dark", watch_clicks = false }
+rex.tui = { style = function(_) return function(s) return s end end }
+rex.block_type = function(spec) block = spec end
+rex.exec = function(argv, _) last_argv = argv; return { stdout = "fixture" } end
+rex.json = {
+  decode = function(_)
+    return {
+      kind = "env",
+      renderer = "builtin",
+      title = ".env",
+      byte_size = 24,
+      source_lines = 1,
+      row_lines = { 1 },
+      rows = { { { text = "TOKEN=••••••" } } },
+    }
+  end,
+}
+''')
+lua.execute((root / "lua/block.lua").read_text())
+lua.execute(r'''
+local closed = false
+local b = {
+  id = "block:preview",
+  state = {},
+  cache = {},
+  options = {},
+  after = function(self, _, fn) fn(self) end,
+  close = function() closed = true end,
+  redraw = function() end,
+  set_title = function() end,
+  copy = function() end,
+}
+block.create(b)
+block.methods.open_file.run(b, { path = "/tmp/.env", session_id = "session:1", block_id = "block:preview" })
+assert(last_argv[6] == "masked")
+block.methods.toggle_reveal.run(b)
+assert(last_argv[6] == "reveal")
+block.methods.refresh.run(b)
+assert(last_argv[6] == "masked")
+local diff_res = block.methods.toggle_diff.run(b)
+assert(diff_res.ok == false)
+local s_res = block.methods.search.run(b, { query = "TOKEN" })
+assert(s_res.matches == 1)
+local frame = { width = 80, height = 20, print = function() end, fill = function() end }
+block.draw(b, frame)
+-- First Esc clears search without closing
+local d1 = block.methods.dismiss.run(b)
+assert(d1.closed == false and closed == false)
+-- Second Esc closes natively via self:close()
+local d2 = block.methods.dismiss.run(b)
+assert(d2.closed == true and closed == true)
+''')
+
+print("PASS Lua contract: URL/location parsing, host_id verification, floating layer reuse/raise, .env security, block actions")
