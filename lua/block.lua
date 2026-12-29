@@ -284,7 +284,6 @@ local function refresh(b)
     path,
     tostring(width),
     mode,
-    b.cache.reveal and "reveal" or "masked",
     theme,
   }
   if b.state.wrap == false then
@@ -365,8 +364,6 @@ local function load_file(b, args)
   if b.state.wrap == nil then b.state.wrap = true end
   if b.state.theme == nil then b.state.theme = DEFAULT_THEME end
 
-  -- Never carry over revealed .env secrets or stale search across files!
-  b.cache.reveal = false
   b.cache.result = nil
   b.cache.offset = 0
   b.cache.search = nil
@@ -402,7 +399,6 @@ local function draw_help_overlay(frame)
     "  m                   Toggle Rendered / Raw     ",
     "  #  ·  w             Line numbers · Word wrap  ",
     "  t                   Toggle Dark / Light theme ",
-    "  v                   Show/hide .env values     ",
     "  r  ·  y             Refresh · Copy file path  ",
     "  ?  ·  Esc / q       Toggle help · Close       ",
   }
@@ -462,10 +458,6 @@ local function draw(b, frame)
   if b.state.theme == "light" then badge_parts[#badge_parts + 1] = "light" end
 
   local badge_str = #badge_parts > 0 and (" [" .. table.concat(badge_parts, " · ") .. "]") or ""
-  local env_badge = nil
-  if data.kind == "env" then
-    env_badge = b.cache.reveal and " [REVEALED]" or " [MASKED]"
-  end
 
   local offset = b.cache.offset or 0
   local vh = body_height(b)
@@ -486,13 +478,10 @@ local function draw(b, frame)
   local right_w = text_width(right_meta)
   local left_budget = math.max(8, w - right_w - 4)
 
-  local left_title = truncate_text(title, math.max(6, left_budget - text_width(badge_str) - text_width(env_badge or "")))
+  local left_title = truncate_text(title, math.max(6, left_budget - text_width(badge_str)))
   local header_items = { CHROME.header_bg(left_title) }
   if badge_str ~= "" and text_width(left_title) + text_width(badge_str) <= left_budget then
     header_items[#header_items + 1] = CHROME.header_badge(badge_str)
-  end
-  if env_badge and text_width(left_title) + text_width(badge_str) + text_width(env_badge) <= left_budget then
-    header_items[#header_items + 1] = CHROME.header_warn(env_badge)
   end
   frame:print(2, 1, unpack(header_items))
   if right_meta ~= "" and w - right_w >= 2 then
@@ -610,12 +599,8 @@ local function draw(b, frame)
       items[#items + 1] = CHROME.footer_bg("  ")
     end
     add_hint("j/k", "Scroll")
-    if data.kind == "env" then
-      add_hint("v", b.cache.reveal and "Hide" or "Reveal")
-    else
-      add_hint("d", b.state.mode == "diff" and "File" or "Diff")
-      add_hint("m", b.state.mode == "raw" and "Rendered" or "Raw")
-    end
+    add_hint("d", b.state.mode == "diff" and "File" or "Diff")
+    add_hint("m", b.state.mode == "raw" and "Rendered" or "Raw")
     if w >= 66 then add_hint("/", "Find") end
     if w >= 78 then add_hint("#", "Lines") end
     if w >= 90 then add_hint("y", "Copy") end
@@ -661,7 +646,7 @@ end
 rex.block_type{
   name = "org.rexpreview.file",
   title = "Preview",
-  description = "Read-only floating file preview powered by glow, delta, bat, and jq",
+  description = "Read-only floating file preview powered by glow, delta, bat, jq, and xan",
   options = {
     path = "string?",
     line = "integer?",
@@ -671,12 +656,10 @@ rex.block_type{
   },
   create = function(b)
     b.cache.offset = b.cache.offset or 0
-    b.cache.reveal = false
     if b.state.wrap == nil then b.state.wrap = true end
     if b.state.theme == nil then b.state.theme = DEFAULT_THEME end
     if type(b.state.path) == "string" and b.state.path ~= "" then
       -- Restored from persisted self.state after plugin/server restart.
-      -- Keep latest path/mode/options while ALWAYS keeping .env masked (cache.reveal=false).
       update_title(b)
       if b.after then
         b:after(0, refresh)
@@ -725,14 +708,10 @@ rex.block_type{
     elseif k == "end" or k == "G" then
       scroll(b, 1000000)
     elseif k == "r" or k == "R" then
-      b.cache.reveal = false
       refresh(b)
-    elseif k == "d" and (b.cache.result or {}).kind ~= "env" then
+    elseif k == "d" then
       b.state.mode = (b.state.mode == "diff") and "auto" or "diff"
       b.cache.offset = 0
-      refresh(b)
-    elseif k == "v" and (b.cache.result or {}).kind == "env" then
-      b.cache.reveal = not b.cache.reveal
       refresh(b)
     end
   end,
@@ -794,7 +773,6 @@ rex.block_type{
           wrap = b.state.wrap ~= false,
           line_numbers = b.state.line_numbers == true,
           theme = b.state.theme or DEFAULT_THEME,
-          reveal = b.cache.reveal == true,
           search = b.cache.search,
           matches = #(b.cache.matches or {}),
         }
@@ -870,11 +848,10 @@ rex.block_type{
     },
     refresh = {
       title = "Refresh",
-      description = "Re-read and re-render the current file (re-masks .env)",
+      description = "Re-read and re-render the current file",
       keys = { "r", "R" },
       args = {},
       run = function(b)
-        b.cache.reveal = false
         refresh(b)
         show_toast(b, "Refreshed")
         return { ok = true }
@@ -886,10 +863,6 @@ rex.block_type{
       keys = "d",
       args = {},
       run = function(b)
-        if (b.cache.result or {}).kind == "env" then
-          show_toast(b, "Diff disabled for .env files")
-          return { ok = false, error = "Diff disabled for .env" }
-        end
         b.state.mode = (b.state.mode == "diff") and "auto" or "diff"
         b.cache.offset = 0
         refresh(b)
@@ -902,28 +875,10 @@ rex.block_type{
       keys = "m",
       args = {},
       run = function(b)
-        if (b.cache.result or {}).kind == "env" then
-          show_toast(b, "Raw mode disabled for .env files")
-          return { ok = false, error = "Raw mode disabled for .env" }
-        end
         b.state.mode = (b.state.mode == "raw") and "auto" or "raw"
         b.cache.offset = 0
         refresh(b)
         return { mode = b.state.mode }
-      end,
-    },
-    toggle_reveal = {
-      title = "Show/Hide .env Values",
-      description = "Toggle masking of secret values in .env files",
-      keys = "v",
-      args = {},
-      run = function(b)
-        if (b.cache.result or {}).kind ~= "env" then
-          return { ok = false, error = "Only applies to .env files" }
-        end
-        b.cache.reveal = not b.cache.reveal
-        refresh(b)
-        return { reveal = b.cache.reveal }
       end,
     },
     toggle_wrap = {

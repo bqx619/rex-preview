@@ -469,7 +469,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
             missing.join(", ")
         );
         println!("Install them with:");
-        println!("  brew install glow git-delta bat jq");
+        println!("  brew install glow git-delta bat jq xan");
     }
 
     println!();

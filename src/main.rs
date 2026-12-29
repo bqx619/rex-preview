@@ -1,11 +1,8 @@
 mod ansi;
-mod env_mask;
 mod setup;
-mod table;
 mod tools;
 
-use ansi::{Ink, Span, ansi_to_rows, sanitize, wrap_spans};
-use env_mask::{is_env, redact_env};
+use ansi::{Ink, Span, ansi_to_rows, sanitize};
 use serde::Serialize;
 use setup::{SetupOptions, UninstallOptions, run_doctor, run_setup, run_uninstall};
 use std::{
@@ -13,7 +10,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use tools::{LIMIT, git_diff, probe_tools, run_bat, run_delta, run_glow, run_jq};
+use tools::{LIMIT, git_diff, probe_tools, run_bat, run_delta, run_glow, run_jq, run_xan};
 
 #[derive(Debug, Serialize)]
 struct Preview {
@@ -32,7 +29,6 @@ struct Preview {
 struct RenderOpts<'a> {
     width: usize,
     mode: &'a str,
-    reveal: bool,
     light: bool,
     wrap: bool,
     line_numbers: bool,
@@ -58,7 +54,15 @@ fn read_limit(path: &Path) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
+fn is_env_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|x| x.to_str()).unwrap_or("");
+    name == ".env" || name.starts_with(".env.")
+}
+
 fn file_kind(path: &Path) -> (&'static str, String) {
+    if is_env_file(path) {
+        return ("env", "env".to_owned());
+    }
     let name = path
         .file_name()
         .and_then(|x| x.to_str())
@@ -98,8 +102,6 @@ fn file_kind(path: &Path) -> (&'static str, String) {
 
 fn render(path: &Path, opts: &RenderOpts<'_>) -> Result<Preview, String> {
     let canonical = fs::canonicalize(path).map_err(|_| "File not found".to_owned())?;
-    // Treat symlinks resolving to a secret .env file as secret too.
-    let secret = is_env(path) || is_env(&canonical);
     let raw = read_limit(&canonical)?;
     let byte_size = raw.len();
     let utf = std::str::from_utf8(&raw).map_err(|_| "File is not UTF-8")?;
@@ -110,35 +112,6 @@ fn render(path: &Path, opts: &RenderOpts<'_>) -> Result<Preview, String> {
         .map(|n| sanitize(&n.to_string_lossy()))
         .unwrap_or_default();
     let (detected_kind, ext) = file_kind(path);
-
-    if secret {
-        if opts.mode == "diff" {
-            return Err("Diff for .env is disabled to avoid exposing secrets".into());
-        }
-        let redacted = redact_env(utf, opts.reveal)?;
-        let bytes = run_bat(
-            redacted.as_bytes(),
-            width,
-            opts.light,
-            Some("DotENV"),
-            None,
-            opts.wrap,
-        )
-        .map_err(|e| e.message())?;
-        let rendered = String::from_utf8_lossy(&bytes);
-        let (rows, row_lines, truncated) = ansi_to_rows(&rendered, width, opts.wrap);
-        return Ok(Preview {
-            title: file_name,
-            kind: "env",
-            renderer: "bat",
-            notice: None,
-            byte_size,
-            source_lines,
-            rows,
-            row_lines,
-            truncated,
-        });
-    }
 
     // Explicit Git Diff mode or .diff/.patch files -> delta
     if opts.mode == "diff" || (opts.mode != "raw" && detected_kind == "diff") {
@@ -184,9 +157,14 @@ fn render(path: &Path, opts: &RenderOpts<'_>) -> Result<Preview, String> {
         });
     }
 
-    // Raw source mode (user toggled `m` to inspect raw Markdown/JSON/CSV/HTML source) -> bat
+    // Raw source mode (`m`) -> bat
     if opts.mode == "raw" {
-        let bytes = run_bat(&raw, width, opts.light, None, Some(&file_name), opts.wrap)
+        let lang = if detected_kind == "env" {
+            Some("DotENV")
+        } else {
+            None
+        };
+        let bytes = run_bat(&raw, width, opts.light, lang, Some(&file_name), opts.wrap)
             .map_err(|e| e.message())?;
         let rendered = String::from_utf8_lossy(&bytes);
         let (rows, row_lines, truncated) = ansi_to_rows(&rendered, width, opts.wrap);
@@ -203,72 +181,55 @@ fn render(path: &Path, opts: &RenderOpts<'_>) -> Result<Preview, String> {
         });
     }
 
-    // Auto mode: dispatch each file type directly to its dedicated external CLI renderer
-    // (plus aligned Unicode table formatting for CSV/TSV).
-    let (renderer, notice, rows, row_lines, truncated) = match detected_kind {
-        "markdown" => {
-            let bytes = run_glow(&raw, width, opts.light).map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("glow", None, r, rl, t)
-        }
-        "json" if ext == "json" => {
-            let bytes = run_jq(&raw).map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("jq", None, r, rl, t)
-        }
-        "json" => {
-            let bytes = run_bat(&raw, width, opts.light, Some("JSON"), None, opts.wrap)
-                .map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("bat", None, r, rl, t)
-        }
-        "csv" | "tsv" => {
-            let delim = if detected_kind == "tsv" { '\t' } else { ',' };
-            let (r, rl, t) = wrap_spans(
-                table::render_delimited(utf, delim, width, opts.light),
-                width,
-                opts.wrap,
-            );
-            ("table", None, r, rl, t)
-        }
-        "html" => {
-            let bytes = run_bat(&raw, width, opts.light, Some("HTML"), None, opts.wrap)
-                .map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            (
-                "bat",
-                Some("HTML source preview (no browser/JS execution)".into()),
-                r,
-                rl,
-                t,
-            )
-        }
-        "log" => {
-            let bytes = run_bat(&raw, width, opts.light, Some("log"), None, opts.wrap)
-                .map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("bat", None, r, rl, t)
-        }
-        "code" | "yaml" | "toml" => {
-            let bytes = run_bat(&raw, width, opts.light, None, Some(&file_name), opts.wrap)
-                .map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("bat", None, r, rl, t)
-        }
-        _ => {
-            let bytes = run_bat(&raw, width, opts.light, Some("txt"), None, opts.wrap)
-                .map_err(|e| e.message())?;
-            let rendered = String::from_utf8_lossy(&bytes);
-            let (r, rl, t) = ansi_to_rows(&rendered, width, opts.wrap);
-            ("bat", None, r, rl, t)
-        }
+    // Auto mode: delegate every file type directly to its dedicated external CLI renderer.
+    let (renderer, notice, bytes) = match detected_kind {
+        "markdown" => ("glow", None, run_glow(&raw, width, opts.light).map_err(|e| e.message())?),
+        "json" if ext == "json" => ("jq", None, run_jq(&raw).map_err(|e| e.message())?),
+        "json" => (
+            "bat",
+            None,
+            run_bat(&raw, width, opts.light, Some("JSON"), None, opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
+        "csv" | "tsv" => (
+            "xan",
+            None,
+            run_xan(&raw, width, detected_kind == "tsv").map_err(|e| e.message())?,
+        ),
+        "env" => (
+            "bat",
+            None,
+            run_bat(&raw, width, opts.light, Some("DotENV"), None, opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
+        "html" => (
+            "bat",
+            Some("HTML source preview (no browser/JS execution)".into()),
+            run_bat(&raw, width, opts.light, Some("HTML"), None, opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
+        "log" => (
+            "bat",
+            None,
+            run_bat(&raw, width, opts.light, Some("log"), None, opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
+        "code" | "yaml" | "toml" => (
+            "bat",
+            None,
+            run_bat(&raw, width, opts.light, None, Some(&file_name), opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
+        _ => (
+            "bat",
+            None,
+            run_bat(&raw, width, opts.light, Some("txt"), None, opts.wrap)
+                .map_err(|e| e.message())?,
+        ),
     };
+
+    let rendered = String::from_utf8_lossy(&bytes);
+    let (rows, row_lines, truncated) = ansi_to_rows(&rendered, width, opts.wrap);
 
     Ok(Preview {
         title: file_name,
@@ -291,7 +252,7 @@ rex-preview setup [OPTIONS]         Configure Rex Preview in Rex and reload\n  \
 rex-preview uninstall [OPTIONS]     Remove Rex Preview from Rex and reload\n  \
 rex-preview doctor [OPTIONS]        Inspect Rex config and available renderers\n  \
 rex-preview tools                   Print detected CLI renderers as JSON\n  \
-rex-preview render ABSOLUTE_FILE WIDTH [auto|diff|raw] [masked|reveal] [dark|light] [--line-numbers] [--no-wrap]\n\n\
+rex-preview render ABSOLUTE_FILE WIDTH [auto|diff|raw] [dark|light] [--line-numbers] [--no-wrap]\n\n\
 Setup options:\n  \
 --config PATH          Target Rex init.lua path (default: $REX_CONFIG or ~/.config/rex/init.lua)\n  \
 --lua-dir DIR          Source directory containing Lua plugin files\n  \
@@ -481,7 +442,8 @@ fn main() {
 
     let path = Path::new(&args[2]);
     let width = args[3].parse().unwrap_or(80);
-    let mut positional: Vec<&str> = Vec::new();
+    let mut mode = "auto";
+    let mut light = false;
     let mut wrap = true;
     let mut line_numbers = false;
 
@@ -490,19 +452,16 @@ fn main() {
             "--no-wrap" => wrap = false,
             "--wrap" => wrap = true,
             "--line-numbers" => line_numbers = true,
-            s if s.starts_with("--") => {}
-            s => positional.push(s),
+            "auto" | "diff" | "raw" => mode = arg.as_str(),
+            "light" => light = true,
+            "dark" => light = false,
+            _ => {}
         }
     }
-
-    let mode = positional.first().copied().unwrap_or("auto");
-    let reveal = positional.get(1).copied() == Some("reveal");
-    let light = positional.get(2).copied() == Some("light");
 
     let opts = RenderOpts {
         width,
         mode,
-        reveal,
         light,
         wrap,
         line_numbers,
@@ -528,37 +487,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn env_mask_preserves_order_and_comments() {
-        let raw = "# App secrets\nTOKEN=super-secret\nexport PORT=3000 # comment\n";
-        let s = redact_env(raw, false).unwrap();
-        assert!(!s.contains("super-secret"));
-        assert!(!s.contains("3000"));
-        assert!(s.contains("# App secrets"));
-        assert!(s.contains("TOKEN=••••••"));
-        assert!(s.contains("export PORT=••••••"));
-        assert!(s.find("TOKEN").unwrap() < s.find("PORT").unwrap());
-    }
-
-    #[test]
-    fn env_reveal_and_fail_closed() {
-        assert!(
-            redact_env("TOKEN=\"secret value\"\n", true)
-                .unwrap()
-                .contains("secret value")
-        );
-        let err = redact_env("NOT_A_VALID_LINE_SECRET\n", false).unwrap_err();
-        assert!(!err.contains("NOT_A_VALID_LINE_SECRET"));
-        assert!(redact_env("TOKEN=\"unclosed\n", false).is_err());
-    }
-
-    #[test]
-    fn env_names() {
-        assert!(is_env(Path::new(".env")));
-        assert!(is_env(Path::new(".env.local")));
-        assert!(!is_env(Path::new("env.txt")));
-    }
-
-    #[test]
     fn wraps_cjk_and_tracks_lines() {
         let (r, rl, _) = ansi_to_rows("甲乙丙\n丁", 4, true);
         assert_eq!(r.len(), 3);
@@ -582,32 +510,27 @@ mod tests {
     }
 
     #[test]
-    fn csv_table_renders_aligned_grid() {
-        let c = table::render_delimited("name,score\nAlice,95\nBob,88\n", ',', 60, false);
-        let joined: String = c
-            .iter()
-            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("Alice") && joined.contains("┌") && joined.contains("└"));
-    }
-
-    #[test]
     fn file_kind_detection() {
         assert_eq!(file_kind(Path::new("/a/README.md")).0, "markdown");
         assert_eq!(file_kind(Path::new("/a/main.rs")).0, "code");
         assert_eq!(file_kind(Path::new("/a/data.json")).0, "json");
         assert_eq!(file_kind(Path::new("/a/table.csv")).0, "csv");
+        assert_eq!(file_kind(Path::new("/a/.env.local")).0, "env");
         assert_eq!(file_kind(Path::new("/a/Makefile")).0, "code");
         assert_eq!(file_kind(Path::new("/a/app.log")).0, "log");
     }
 
     #[test]
     fn missing_tool_message_suggests_brew_install() {
-        let msg = tools::ExecError::NotFound("delta".to_owned()).message();
-        assert!(msg.contains("brew install git-delta"), "{msg}");
-        let msg2 = tools::ExecError::NotFound("glow".to_owned()).message();
-        assert!(msg2.contains("brew install glow"), "{msg2}");
+        assert!(tools::ExecError::NotFound("delta".to_owned())
+            .message()
+            .contains("brew install git-delta"));
+        assert!(tools::ExecError::NotFound("glow".to_owned())
+            .message()
+            .contains("brew install glow"));
+        assert!(tools::ExecError::NotFound("xan".to_owned())
+            .message()
+            .contains("brew install xan"));
     }
 
     #[test]

@@ -112,6 +112,7 @@ def main():
             "delta": 'printf "\\033[32m" && cat && printf "\\033[0m"\n',
             "bat": 'printf "\\033[33m" && cat && printf "\\033[0m"\n',
             "jq": 'printf "\\033[36m" && cat && printf "\\033[0m"\n',
+            "xan": 'printf "\\033[1;34mXAN_TABLE\\033[0m\\n" && cat\n',
         }
         for name, body in shim_scripts.items():
             if not shutil.which(name):
@@ -163,7 +164,6 @@ def main():
                 ("pgdown", "page_down"),
                 ("d", "toggle_diff"),
                 ("m", "toggle_raw"),
-                ("v", "toggle_reveal"),
                 ("/", "search"),
                 ("#", "toggle_line_numbers"),
                 ("?", "toggle_help"),
@@ -245,7 +245,7 @@ def main():
             wait_capture(preview_id, lambda s: "Find: Rex" not in s, "search cleared")
             print("OK 6/12: real key dispatch verified (m raw, # line numbers, ? help, / search, Esc layered dismiss)")
 
-            # 7. Reuse existing floating block when opening CSV & code:line
+            # 7. Reuse existing floating block when opening CSV (via xan) & code:line
             csv_path = str((ROOT / "examples/metrics.csv").resolve())
             reuse_res = rex(
                 "do", "-s", sid, "-b", term_id, "rex_preview_open", f"path={csv_path}", "--json",
@@ -254,7 +254,7 @@ def main():
             assert reuse_res["reused"] is True and reuse_res["block_id"] == preview_id
             view2 = rex("session", "inspect", sid, "--json", parse_json=True)
             assert len([l for l in view2["windows"][0]["layers"] if l["kind"] == "floating"]) == 1
-            wait_capture(preview_id, lambda s: "metrics.csv" in s and "┌" in s and "Markdown" in s, "CSV table")
+            wait_capture(preview_id, lambda s: "metrics.csv" in s and "xan" in s and "Markdown" in s, "CSV xan view")
 
             # Jump to line 40 of src/main.rs via `:40` syntax
             main_rs = str((ROOT / "src/main.rs").resolve()) + ":40"
@@ -266,32 +266,20 @@ def main():
             wait_capture(preview_id, lambda s: "main.rs" in s, "main.rs loaded")
             st_jump = rex("block", "call", "-s", sid, "-b", preview_id, "status", parse_json=True)
             assert st_jump["offset"] > 0, f"Expected scrolled offset for :40 jump: {st_jump}"
-            print(f"OK 7/12: floating layer reused for CSV table & :40 line jump (offset={st_jump['offset']})")
+            print(f"OK 7/12: floating layer reused for CSV (xan) & :40 line jump (offset={st_jump['offset']})")
 
-            # 8. .env security end-to-end: masked by default -> v reveals -> r re-masks -> d blocked
+            # 8. .env rendered via bat DotENV
             env_path = str((ROOT / "examples/.env.example").resolve())
             rex("do", "-s", sid, "-b", term_id, "rex_preview_open", f"path={env_path}", "--json", parse_json=True)
             env_screen = wait_capture(
                 preview_id,
-                lambda s: "[MASKED]" in s and "API_TOKEN" in s,
-                ".env masked view",
+                lambda s: ".env.example" in s and "bat" in s and "API_TOKEN" in s,
+                ".env bat DotENV view",
             )
-            assert "synthetic-secret" not in env_screen, env_screen
+            assert "PORT=3000" in env_screen, env_screen
+            print("OK 8/12: .env preview verified via bat DotENV")
 
-            rex("send-key", "-s", sid, "-b", preview_id, "v")
-            wait_capture(preview_id, lambda s: "[REVEALED]" in s and "synthetic-secret" in s, ".env revealed view")
-
-            rex("send-key", "-s", sid, "-b", preview_id, "r")
-            remasked = wait_capture(preview_id, lambda s: "[MASKED]" in s, ".env re-masked view")
-            assert "synthetic-secret" not in remasked, remasked
-
-            rex("send-key", "-s", sid, "-b", preview_id, "d")
-            time.sleep(0.2)
-            env_diff_screen = rex("capture", "-s", sid, "-b", preview_id)
-            assert "synthetic-secret" not in env_diff_screen
-            print("OK 8/12: .env masked default, v reveal, r re-mask, d diff block verified on real screen")
-
-            # 9. Git diff toggle (`d`) on real modified repo file
+            # 9. Git diff toggle (`d`) on real modified repo file -> delta
             repo = tmp / "gitrepo"
             repo.mkdir()
             run_cmd(["git", "init", "-q", str(repo)])
@@ -303,24 +291,21 @@ def main():
             rex("do", "-s", sid, "-b", term_id, "rex_preview_open", f"path={gf}", "--json", parse_json=True)
             wait_capture(preview_id, lambda s: "demo.txt" in s and "gamma" in s, "demo.txt loaded")
             rex("send-key", "-s", sid, "-b", preview_id, "d")
-            wait_capture(preview_id, lambda s: "beta" in s and "gamma" in s and "diff" in s, "git diff view")
-            print("OK 9/12: Git diff toggle (d) verified on real modified file")
+            wait_capture(preview_id, lambda s: "beta" in s and "gamma" in s and "delta" in s, "git diff view")
+            print("OK 9/12: Git diff toggle (d) verified via delta on real modified file")
 
-            # 10. Plugin restart survival + .env forced re-mask across plugin restart
+            # 10. Plugin restart survival via persisted self.state (takes precedence over initial options)
             rex("do", "-s", sid, "-b", term_id, "rex_preview_open", f"path={env_path}", "--json", parse_json=True)
-            wait_capture(preview_id, lambda s: "[MASKED]" in s, ".env before restart")
-            rex("send-key", "-s", sid, "-b", preview_id, "v")
-            wait_capture(preview_id, lambda s: "[REVEALED]" in s and "synthetic-secret" in s, ".env revealed before restart")
+            wait_capture(preview_id, lambda s: ".env.example" in s and "API_TOKEN" in s, ".env before restart")
             # Wait >2.1s so Rex 1.1.0-preview.3 auto-saves self.state before restart!
             time.sleep(2.3)
             rex("config", "reload")
             rex("api", "call", "server.plugin_restart", '{"name":"rex_preview"}')
             time.sleep(0.5)
-            # Resize triggers redraw after plugin restart; block must survive via self.state and forcibly re-mask .env!
             rex("block", "call", "-s", sid, "-b", preview_id, "resize", '{"columns":92,"rows":24}')
-            after_reload = wait_capture(preview_id, lambda s: "[MASKED]" in s and "API_TOKEN" in s, ".env re-masked after plugin restart", timeout=3.5)
-            assert "synthetic-secret" not in after_reload, after_reload
-            print("OK 10/12: server.plugin_restart survived with self.state restored and .env forcibly re-masked")
+            after_reload = wait_capture(preview_id, lambda s: ".env.example" in s and "API_TOKEN" in s, ".env restored after plugin restart", timeout=3.5)
+            assert "PORT=3000" in after_reload, after_reload
+            print("OK 10/12: server.plugin_restart survived with latest file restored from self.state")
 
             # 11. file:// URL with %20 & #L fragment + relative path + remote host_id rejection in real Rex Lua 5.1
             url_file = tmp / "space report.md"

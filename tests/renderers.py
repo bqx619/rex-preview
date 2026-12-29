@@ -1,5 +1,5 @@
-"""Renderer integration checks for CLI delegation (glow, delta, bat, jq), CSV table,
-Git HEAD diff, .env fail-closed masking, and missing-tool error reporting.
+"""Renderer integration checks for CLI delegation (glow, delta, bat, jq, xan),
+Git HEAD diff, binary rejection, and missing-tool error reporting.
 """
 import json
 import os
@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("REX_PREVIEW_BIN", ROOT / "target/release/rex-preview"))
 
 
-def render(path, width=80, mode="auto", reveal="masked", theme="dark", extra=None, expect_error=False, env=None):
-    cmd = [str(BIN), "render", str(Path(path).resolve()), str(width), mode, reveal, theme]
+def render(path, width=80, mode="auto", theme="dark", extra=None, expect_error=False, env=None):
+    cmd = [str(BIN), "render", str(Path(path).resolve()), str(width), mode, theme]
     if extra:
         cmd.extend(extra)
     cp = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
@@ -39,8 +39,8 @@ def colored(d):
 
 
 def build_cli_env(shim_dir):
-    """Ensure glow, delta, bat, and jq exist on PATH (using real binaries when installed,
-    or faithful ANSI shims when absent in minimal dev/CI environments)."""
+    """Ensure glow, delta, bat, jq, and xan exist on PATH (using real binaries when
+    installed, or faithful ANSI shims when absent in minimal dev/CI environments)."""
     shim_dir.mkdir(parents=True, exist_ok=True)
     needed = {
         "glow": (
@@ -50,6 +50,7 @@ def build_cli_env(shim_dir):
         "delta": 'printf "\\033[32m" && cat && printf "\\033[0m"\n',
         "bat": 'printf "\\033[33m" && cat && printf "\\033[0m"\n',
         "jq": 'printf "\\033[36m" && cat && printf "\\033[0m"\n',
+        "xan": 'printf "\\033[1;34mXAN_TABLE\\033[0m\\n" && cat\n',
     }
     used_shims = []
     for name, body in needed.items():
@@ -67,7 +68,7 @@ def build_cli_env(shim_dir):
 tools_cp = subprocess.run([str(BIN), "tools"], capture_output=True, text=True, timeout=10)
 assert tools_cp.returncode == 0, tools_cp.stderr
 tools_list = json.loads(tools_cp.stdout)
-assert {t["name"] for t in tools_list} == {"glow", "delta", "bat", "jq", "git"}
+assert {t["name"] for t in tools_list} == {"glow", "delta", "bat", "jq", "xan", "git"}
 
 examples = ROOT / "examples"
 
@@ -75,17 +76,19 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     root = Path(tmp)
     cli_env, shimmed = build_cli_env(root / "shims")
 
-    # 2. Missing CLI tools must return an explicit, actionable install error (no silent fallback!)
+    # 2. Missing CLI tools must return an explicit, actionable install error
     empty_env = {"PATH": str(root / "empty_path")}
     (root / "empty_path").mkdir()
     missing_md = render(examples / "report.md", expect_error=True, env=empty_env)
-    assert "glow is not installed" in missing_md["error"] and "brew install glow" in missing_md["error"], missing_md
+    assert "glow is not installed" in missing_md["error"] and "brew install glow" in missing_md["error"]
     missing_diff = render(examples / "change.diff", expect_error=True, env=empty_env)
-    assert "delta is not installed" in missing_diff["error"] and "brew install git-delta" in missing_diff["error"], missing_diff
+    assert "delta is not installed" in missing_diff["error"] and "brew install git-delta" in missing_diff["error"]
     missing_code = render(ROOT / "src/main.rs", expect_error=True, env=empty_env)
-    assert "bat is not installed" in missing_code["error"] and "brew install bat" in missing_code["error"], missing_code
+    assert "bat is not installed" in missing_code["error"] and "brew install bat" in missing_code["error"]
     missing_json = render(examples / "data.json", expect_error=True, env=empty_env)
-    assert "jq is not installed" in missing_json["error"] and "brew install jq" in missing_json["error"], missing_json
+    assert "jq is not installed" in missing_json["error"] and "brew install jq" in missing_json["error"]
+    missing_csv = render(examples / "metrics.csv", expect_error=True, env=empty_env)
+    assert "xan is not installed" in missing_csv["error"] and "brew install xan" in missing_csv["error"]
 
     # 3. Markdown -> glow (auto) & bat (raw)
     md = render(examples / "report.md", env=cli_env)
@@ -106,27 +109,19 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     js = render(examples / "data.json", env=cli_env)
     assert js["kind"] == "json" and js["renderer"] == "jq" and "org.rexpreview.file" in text(js) and colored(js)
 
-    # 6. CSV -> built-in Unicode table (works even with empty PATH!)
-    csv_d = render(examples / "metrics.csv", width=90, env=empty_env)
-    assert csv_d["kind"] == "csv" and csv_d["renderer"] == "table"
-    assert "┌" in text(csv_d) and "Markdown" in text(csv_d) and "glow" in text(csv_d)
+    # 6. CSV -> xan
+    csv_d = render(examples / "metrics.csv", width=90, env=cli_env)
+    assert csv_d["kind"] == "csv" and csv_d["renderer"] == "xan"
+    assert "Markdown" in text(csv_d) and "glow" in text(csv_d) and colored(csv_d)
 
     # 7. HTML source preview -> bat with honest no-browser notice
     html_d = render(examples / "report.html", env=cli_env)
     assert html_d["kind"] == "html" and html_d["renderer"] == "bat" and "研究报告" in text(html_d)
     assert html_d.get("notice") and "no browser" in html_d["notice"].lower()
 
-    # 8. .env masking, reveal, diff refusal -> Rust redactor + bat DotENV
+    # 8. .env -> bat DotENV
     env_d = render(examples / ".env.example", env=cli_env)
-    assert env_d["kind"] == "env" and env_d["renderer"] == "bat" and "API_TOKEN" in text(env_d)
-    assert "synthetic-secret" not in json.dumps(env_d)
-    assert "3000" not in json.dumps(env_d)
-
-    env_rev = render(examples / ".env.example", reveal="reveal", env=cli_env)
-    assert "synthetic-secret" in text(env_rev)
-
-    env_diff = render(examples / ".env.example", mode="diff", expect_error=True, env=cli_env)
-    assert "secret" not in json.dumps(env_diff).replace("secrets", "")
+    assert env_d["kind"] == "env" and env_d["renderer"] == "bat" and "API_TOKEN" in text(env_d) and colored(env_d)
 
     # 9. Unified diff / patch -> delta
     patch = render(examples / "change.diff", env=cli_env)
@@ -137,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     code = render(ROOT / "src/main.rs", env=cli_env)
     assert code["kind"] == "code" and code["renderer"] == "bat" and "fn main()" in text(code)
 
-    # 11. Git HEAD-to-worktree diff (clean, modified, untracked, CJK+space, symlink .env, fail-closed, binary)
+    # 11. Git HEAD-to-worktree diff (clean, modified, untracked, CJK+space, binary, non-git)
     repo = root / "gitrepo"
     repo.mkdir()
 
@@ -163,18 +158,6 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     untracked_diff = render(untracked, mode="diff", env=cli_env)
     assert untracked_diff["renderer"] == "delta" and "fn hello()" in text(untracked_diff)
 
-    # Symlink resolving to .env must stay masked
-    (repo / ".env").write_text("# comment\nSECRET=synthetic-value\n")
-    (repo / "alias.txt").symlink_to(repo / ".env")
-    cp = subprocess.run([str(BIN), "render", str(repo / "alias.txt"), "80"], capture_output=True, text=True, env=cli_env)
-    assert cp.returncode == 0 and "synthetic-value" not in cp.stdout and "SECRET" in cp.stdout
-
-    # Malformed .env must fail closed
-    bad_env = repo / ".env.broken"
-    bad_env.write_text("MALFORMED_SECRET_VALUE\n")
-    bad_err = render(bad_env, expect_error=True, env=cli_env)
-    assert "MALFORMED_SECRET_VALUE" not in json.dumps(bad_err)
-
     # Binary rejection
     p.write_bytes(b"abc\x00def")
     assert render(p, expect_error=True, env=cli_env).get("error")
@@ -188,4 +171,4 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     assert "Git" in err["error"]
 
 mode_note = f"shimmed={shimmed}" if shimmed else "all real CLI tools"
-print(f"PASS renderers ({mode_note}): glow + delta + bat + jq + CSV table + Git HEAD diff + .env fail-closed + missing-tool errors")
+print(f"PASS renderers ({mode_note}): glow + delta + bat + jq + xan + Git HEAD diff + binary rejection + missing-tool errors")

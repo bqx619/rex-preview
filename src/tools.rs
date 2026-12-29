@@ -27,6 +27,7 @@ impl ExecError {
                     "delta" => Some("git-delta"),
                     "bat" => Some("bat"),
                     "jq" => Some("jq"),
+                    "xan" => Some("xan"),
                     _ => None,
                 };
                 if let Some(pkg) = brew_pkg {
@@ -82,6 +83,7 @@ pub fn run(
         "PAGER",
         "DELTA_PAGER",
         "GLOW_CONFIG",
+        "XAN_VIEW_ARGS",
     ] {
         c.env_remove(key);
     }
@@ -244,6 +246,26 @@ pub fn run_jq(raw: &[u8]) -> Result<Vec<u8>, ExecError> {
     run("jq", &["-C", "."], raw, None)
 }
 
+/// Runs xan (`medialab/xan`) to render CSV/TSV as a colored Unicode table.
+pub fn run_xan(raw: &[u8], width: usize, tsv: bool) -> Result<Vec<u8>, ExecError> {
+    let sw = width.to_string();
+    let mut args = vec![
+        "view",
+        "--ignore-env",
+        "--no-pager",
+        "--color",
+        "always",
+        "--cols",
+        &sw,
+        "-A",
+    ];
+    if tsv {
+        args.push("-d");
+        args.push("\t");
+    }
+    run("xan", &args, raw, None)
+}
+
 /// Computes a safe read-only diff between `HEAD:<rel>` and the local file contents.
 /// Never invokes repository external diff drivers or textconv filters.
 pub fn git_diff(path: &Path, raw: &[u8]) -> Result<Vec<u8>, String> {
@@ -334,6 +356,7 @@ pub fn probe_tools() -> Vec<ToolStatus> {
         ("delta", &["--version"]),
         ("bat", &["--version"]),
         ("jq", &["--version"]),
+        ("xan", &["--version"]),
         ("git", &["--version"]),
     ];
     specs

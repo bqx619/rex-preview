@@ -2,6 +2,6 @@ File Type,Renderer,Features
 Markdown,glow,"Headings, tables, code fences"
 Diff / Patch,git-delta,"Git HEAD diff, word-level colors"
 JSON,jq,"Pretty-print, ANSI syntax colors"
-CSV / TSV,table,"Aligned Unicode grid"
-.env / .env.*,bat DotENV,"Order-preserving, masked by default"
+CSV / TSV,xan,"Colorized aligned Unicode tables"
+.env / .env.*,bat,"DotENV syntax highlighting"
 Source Code,bat,"Syntax highlight, line jump :line"

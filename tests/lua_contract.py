@@ -152,7 +152,7 @@ end
 assert(reopened)
 ''')
 
-# Exercise block.lua methods, .env reveal/re-mask, search, and close
+# Exercise block.lua methods, mode toggles, search, and close
 lua.execute(r'''
 calls = {}
 rex.settings = { binary = "/tmp/rex-preview", theme = "dark", watch_clicks = false }
@@ -162,13 +162,13 @@ rex.exec = function(argv, _) last_argv = argv; return { stdout = "fixture" } end
 rex.json = {
   decode = function(_)
     return {
-      kind = "env",
-      renderer = "builtin",
-      title = ".env",
+      kind = "markdown",
+      renderer = "glow",
+      title = "report.md",
       byte_size = 24,
       source_lines = 1,
       row_lines = { 1 },
-      rows = { { { text = "TOKEN=••••••" } } },
+      rows = { { { text = "Hello Rex Preview" } } },
     }
   end,
 }
@@ -188,15 +188,13 @@ local b = {
   copy = function() end,
 }
 block.create(b)
-block.methods.open_file.run(b, { path = "/tmp/.env", session_id = "session:1", block_id = "block:preview" })
-assert(last_argv[6] == "masked")
-block.methods.toggle_reveal.run(b)
-assert(last_argv[6] == "reveal")
-block.methods.refresh.run(b)
-assert(last_argv[6] == "masked")
-local diff_res = block.methods.toggle_diff.run(b)
-assert(diff_res.ok == false)
-local s_res = block.methods.search.run(b, { query = "TOKEN" })
+block.methods.open_file.run(b, { path = "/tmp/report.md", session_id = "session:1", block_id = "block:preview" })
+assert(last_argv[5] == "auto")
+block.methods.toggle_diff.run(b)
+assert(last_argv[5] == "diff")
+block.methods.toggle_raw.run(b)
+assert(last_argv[5] == "raw")
+local s_res = block.methods.search.run(b, { query = "Hello" })
 assert(s_res.matches == 1)
 local frame = { width = 80, height = 20, print = function() end, fill = function() end }
 block.draw(b, frame)
@@ -208,4 +206,4 @@ local d2 = block.methods.dismiss.run(b)
 assert(d2.closed == true and closed == true)
 ''')
 
-print("PASS Lua contract: URL/location parsing, host_id verification, floating layer reuse/raise, .env security, block actions")
+print("PASS Lua contract: URL/location parsing, host_id verification, floating layer reuse/raise, block actions")

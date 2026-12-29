@@ -53,11 +53,6 @@ impl Ink {
         self.bold = true;
         self
     }
-
-    pub fn dim(mut self) -> Self {
-        self.dim = true;
-        self
-    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -68,13 +63,6 @@ pub struct Span {
 }
 
 impl Span {
-    pub fn plain(text: impl Into<String>) -> Self {
-        Self {
-            text: sanitize(&text.into()),
-            style: Ink::default(),
-        }
-    }
-
     pub fn styled(text: impl Into<String>, style: Ink) -> Self {
         Self {
             text: sanitize(&text.into()),
