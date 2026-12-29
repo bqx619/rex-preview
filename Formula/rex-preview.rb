@@ -7,6 +7,10 @@ class RexPreview < Formula
   head "https://github.com/bqx619/rex-preview.git", branch: "main"
 
   depends_on "rust" => :build
+  depends_on "bat"
+  depends_on "git-delta"
+  depends_on "glow"
+  depends_on "jq"
 
   def install
     system "cargo", "install", *std_cargo_args
@@ -23,9 +27,6 @@ class RexPreview < Formula
 
       Inspect Rex integration and detected CLI renderers:
         rex-preview doctor
-
-      Built-in renderers work out of the box. For richer formatting, optionally install:
-        brew install glow git-delta bat jq
     EOS
   end
 
