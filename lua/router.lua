@@ -118,21 +118,12 @@ end
 --- Strips optional `:line[:col]` or `#L<line>` suffix, returning `path, line`.
 function M.split_location(raw)
   if type(raw) ~= "string" then return nil, nil end
-  -- Keep exact path if a file with that literal name actually exists on disk.
-  if raw:sub(1, 1) == "/" and path_exists(raw) then
-    return raw, nil
-  end
   local base, line = raw:match("^(.-)#L(%d+)[%-L%d]*$")
-  if base and base ~= "" then
+  if not base then base, line = raw:match("^(.-):(%d+):%d+$") end
+  if not base then base, line = raw:match("^(.-):(%d+)%-%d+$") end
+  if not base then base, line = raw:match("^(.-):(%d+)$") end
+  if base and base ~= "" and not (raw:sub(1, 1) == "/" and path_exists(raw)) then
     return base, tonumber(line)
-  end
-  local p2, l2 = raw:match("^(.-):(%d+):%d+$")
-  if p2 and p2 ~= "" then
-    return p2, tonumber(l2)
-  end
-  local p3, l3 = raw:match("^(.-):(%d+)$")
-  if p3 and p3 ~= "" then
-    return p3, tonumber(l3)
   end
   return raw, nil
 end
@@ -211,6 +202,14 @@ function M.file_category(path)
     return EXT_CATEGORY[ext], ext, name
   end
   return nil, ext, name
+end
+
+local CATEGORY_RENDERER = { markdown = "glow", diff = "delta", json = "jq", csv = "xan" }
+
+local function renderer_hint(path)
+  local category, ext = M.file_category(path)
+  local renderer = ext ~= "jsonc" and CATEGORY_RENDERER[category] or "bat"
+  return (category or "file") .. " · " .. renderer
 end
 
 --- Checks whether `path` is supported and not disabled.
@@ -359,55 +358,45 @@ function M.is_remote_block(listed)
   return false
 end
 
-function M.resolve_path(src, value)
+-- Screen scans resolve every relative path against one terminal snapshot.
+function M.resolve_path(src, value, dirs)
   if type(value) ~= "string" or value == "" or value:find("[%z\r\n]") then
     return nil, nil, "Invalid file path"
   end
-  if value:match("^%a[%w+.-]*:") and value:sub(1, 7) ~= "file://" then
-    return nil, nil, "Not a file link"
+  if value:sub(1, 7) == "file://" or value:sub(1, 1) == "/" then
+    return M.decode_url(value)
   end
-
-  local path, line = M.decode_url(value)
-  if path then
-    return path, line, nil
+  -- Split before testing for URI schemes so README.md:12 is a filename.
+  local clean, line = M.split_location(value)
+  if clean:match("^%a[%w+.-]*:") then return nil, nil, "Not a file link" end
+  if not dirs then
+    local cwd, proc
+    if src and src.block_id then cwd, proc = resolve_terminal_cwd(src.session_id, src.block_id) end
+    dirs = { cwd = cwd, home = resolve_home(proc) }
   end
-
-  -- Handle `~/...` home-relative paths
-  if value:sub(1, 2) == "~/" or value == "~" then
-    local clean, colon_line = M.split_location(value)
-    local _, proc = nil, nil
-    if src and src.block_id then
-      _, proc = resolve_terminal_cwd(src.session_id, src.block_id)
-    end
-    local home = resolve_home(proc)
-    if home then
-      local tail = clean:sub(2)
-      return M.normalize_path(home .. tail), colon_line, nil
-    end
-    return nil, nil, "Cannot resolve home directory"
+  if clean:sub(1, 2) == "~/" or clean == "~" then
+    if not dirs.home then return nil, nil, "Cannot resolve home directory" end
+    return M.normalize_path(dirs.home .. clean:sub(2)), line
   end
-
-  -- Handle relative paths against the terminal's foreground / shell CWD
-  if not value:match("^%a[%w+.-]*:") and src and src.block_id then
-    local clean, colon_line = M.split_location(value)
-    local cwd = resolve_terminal_cwd(src.session_id, src.block_id)
-    if cwd and clean then
-      return M.normalize_path(cwd .. "/" .. clean), colon_line, nil
-    end
-  end
-
+  if dirs.cwd then return M.normalize_path(dirs.cwd .. "/" .. clean), line end
   return nil, nil, "Unsupported or unresolved file path"
+end
+
+local function floating_layers(src)
+  local view = rex.call("session.view", { session_id = src.session_id })
+  local ids = {}
+  for _, window in ipairs(view and view.windows or {}) do
+    if window.window_id == src.window_id then
+      for _, layer in ipairs(window.layers or {}) do
+        if layer.kind == "floating" then ids[layer.layer_id] = true end
+      end
+    end
+  end
+  return ids
 end
 
 function M.open(ctx, value, opts)
   opts = opts or {}
-  if type(value) ~= "string" or value == "" or value:find("[%z\r\n]") then
-    return nil, "Invalid file path"
-  end
-  if value:match("^%a[%w+.-]*:") and value:sub(1, 7) ~= "file://" then
-    return nil, "Not a file link"
-  end
-
   local src, err = M.resolve_source(ctx)
   if not src then return nil, err end
   if M.is_remote_block(src.listed) then
@@ -431,15 +420,17 @@ function M.open(ctx, value, opts)
   local old_id = active and active[key] or nil
   local old_layer_id = nil
 
-  -- Verify cached block still exists in this window, or discover an existing one.
-  local found_old = nil
+  -- A split created by 'rex block new' is independent of floating previews.
+  local found_old, floats
   for _, b in ipairs(src.entries or {}) do
-    if b.window_id == src.window_id and (b.flavor == M.FLAVOR or b.creator_name == M.FLAVOR) then
-      if old_id and b.block_id == old_id then
-        found_old = b
-        break
-      elseif not found_old then
-        found_old = b
+    if b.window_id == src.window_id and b.flavor == M.FLAVOR and not M.is_remote_block(b) then
+      floats = floats or floating_layers(src)
+      if floats[b.layer_id] then
+        found_old = found_old or b
+        if b.block_id == old_id then
+          found_old = b
+          break
+        end
       end
     end
   end
@@ -547,12 +538,135 @@ function M.open(ctx, value, opts)
   return { block_id = target, layer_id = layer.layer_id, reused = false, path = path, line = line }
 end
 
+local function find_terminal_source(ctx)
+  local src, err = M.resolve_source(ctx)
+  if not src then return nil, err end
+  if M.is_remote_block(src.listed) then return nil, "Remote source not resolved" end
+  if src.listed.creator_name == "com.superlogical.terminal" then return src end
+
+  -- A preview may cover several panes. Never guess which terminal to scan.
+  if src.listed.flavor == M.FLAVOR then
+    local status = rex.call("block.method", {
+      session_id = src.session_id, block_id = src.block_id, method = "status", args = {},
+    })
+    for _, b in ipairs(src.entries) do
+      if status and b.block_id == status.origin and b.window_id == src.window_id
+          and b.creator_name == "com.superlogical.terminal" and not M.is_remote_block(b) then
+        src.block_id, src.listed = b.block_id, b
+        return src
+      end
+    end
+  end
+  return nil, "Focus a local terminal first"
+end
+
+local function shorten_home(path, home)
+  if type(home) == "string" and home ~= "" and path:sub(1, #home) == home then
+    local rest = path:sub(#home + 1)
+    if rest == "" then return "~" end
+    if rest:sub(1, 1) == "/" then return "~" .. rest end
+  end
+  return path
+end
+
+local CJK_SEPS = {
+  "，", "。", "、", "；", "：", "（", "）", "【", "】", "《", "》",
+  "「", "」", "『", "』", "“", "”", "‘", "’", "！", "？",
+}
+
+local function clean_token(tok)
+  tok = tok:gsub("^[`'\"%(%[%{<*]+", "")
+  tok = tok:gsub("[`'\"%)%]%}<>*,;!?:%.]+$", "")
+  -- grep and compiler diagnostics may append text immediately after a location.
+  return tok:match("^(.-:%d+:%d+):") or tok:match("^(.-:%d+):[^%d]") or tok
+end
+
+--- Return picker items in reverse line order, preferring OSC 8 targets over
+--- plain paths. Do not interpret the label of a web or remote link as a file.
+function M.extract_links_from_vt(vt, dirs, filter)
+  local items, seen, files, seen_paths = {}, {}, {}, {}
+  local function consider(raw, allow_git_prefix)
+    if #items >= 50 or #raw > 4096 or raw:find("%c") then return end
+    local path, line = M.resolve_path(nil, raw, dirs)
+    if not path or path:find("%c") or not M.supported(path, filter) then return end
+    if line and line > 2147483647 then return end
+    if files[path] == nil then
+      local st = rex.fs.stat(path)
+      files[path] = st and st.kind == "file" or false
+    end
+    if not files[path] then
+      if allow_git_prefix and raw:match("^[ab]/") then consider(raw:sub(3)) end
+      return
+    end
+    local suffix = line and (":" .. tostring(line)) or ""
+    local id = path .. suffix
+    if seen[id] or (not line and seen_paths[path]) then return end
+    seen[id], seen_paths[path] = true, true
+    local dir, name = path:match("^(.*)/([^/]+)$")
+    items[#items + 1] = {
+      id = id, title = name .. suffix, subtitle = shorten_home(dir ~= "" and dir or "/", dirs.home),
+      detail = renderer_hint(path), icon = "document",
+    }
+  end
+
+  -- Normalize both OSC terminators (BEL and ST). Hide hyperlink labels even
+  -- when they span several lines, preserving line breaks for ordering.
+  vt = vt:gsub("\27\\", "\7")
+  local linked = false
+  local lines = {}
+  for row in (vt .. "\n"):gmatch("(.-)\n") do
+    local line = { links = {}, text = {} }
+    local pos = 1
+    while true do
+      local from, to, osc = row:find("\27%]([^\7]*)\7", pos)
+      if not linked then line.text[#line.text + 1] = row:sub(pos, from and from - 1 or -1) end
+      if not from then break end
+      local uri = osc:match("^8;[^;]*;(.*)$")
+      if uri then
+        linked = uri ~= ""
+        if uri:sub(1, 7) == "file://" then line.links[#line.links + 1] = uri end
+      end
+      pos = to + 1
+    end
+    lines[#lines + 1] = line
+  end
+  for i = #lines, 1, -1 do
+    local row = lines[i]
+    for _, uri in ipairs(row.links) do consider(uri) end
+    local plain = table.concat(row.text, " "):gsub("\27%[[0-?]*[ -/]*[@-~]", "")
+    for _, sep in ipairs(CJK_SEPS) do plain = plain:gsub(sep, " ") end
+    for tok in plain:gmatch("%S+") do
+      if #items >= 50 then break end
+      if #tok <= 4096 then consider(clean_token(tok), true) end
+    end
+    if #items >= 50 then break end
+  end
+  return items
+end
+
+function M.list_screen_links(ctx, filter)
+  local src, err = find_terminal_source(ctx)
+  if not src then return nil, nil, err end
+  local cwd, proc = resolve_terminal_cwd(src.session_id, src.block_id)
+  local fmt, problem = rex.call("com.superlogical.terminal.format", {
+    session_id = src.session_id, block_id = src.block_id,
+    args = {
+      format = "vt", unwrap = true, trim = true,
+      area = { from = { tag = "active", x = 0, y = 0 } },
+    },
+  })
+  if not fmt then return nil, nil, problem end
+  local dirs = { cwd = cwd, home = resolve_home(proc) }
+  return src, M.extract_links_from_vt(fmt.content, dirs, filter)
+end
+
 function M.list_cwd_files(ctx, filter)
   if not rex or not rex.fs or not rex.fs.list then return nil, nil end
-  local src = M.resolve_source(ctx)
+  local src = find_terminal_source(ctx)
   if not src or not src.block_id or M.is_remote_block(src.listed) then return nil, nil end
-  local cwd = resolve_terminal_cwd(src.session_id, src.block_id)
+  local cwd, proc = resolve_terminal_cwd(src.session_id, src.block_id)
   if not cwd then return nil, nil end
+  local home = resolve_home(proc)
   local entries = rex.fs.list(cwd)
   if type(entries) ~= "table" then return cwd, {} end
   local items = {}
@@ -563,14 +677,15 @@ function M.list_cwd_files(ctx, filter)
         items[#items + 1] = {
           id = full,
           title = e.name,
-          subtitle = cwd,
+          subtitle = shorten_home(cwd, home),
+          detail = renderer_hint(full),
           icon = "document",
         }
       end
     end
   end
   table.sort(items, function(a, b) return a.title:lower() < b.title:lower() end)
-  return cwd, items
+  return cwd, items, src
 end
 
 function M._reset_cache()

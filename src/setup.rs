@@ -99,11 +99,10 @@ pub struct SetupOptions {
     pub config: Option<PathBuf>,
     pub lua_dir: Option<PathBuf>,
     pub binary: Option<PathBuf>,
-    pub theme: String,
-    pub watch_clicks: bool,
+    pub theme: Option<String>,
+    pub watch_clicks: Option<bool>,
     pub key: Option<String>,
-    pub disabled: Vec<String>,
-    pub extra_extensions: Vec<String>,
+    pub screen_key: Option<String>,
     pub copy_binary: bool,
     pub reload: bool,
     pub server: Option<String>,
@@ -115,11 +114,10 @@ impl Default for SetupOptions {
             config: None,
             lua_dir: None,
             binary: None,
-            theme: "dark".to_owned(),
-            watch_clicks: true,
+            theme: None,
+            watch_clicks: None,
             key: None,
-            disabled: Vec::new(),
-            extra_extensions: Vec::new(),
+            screen_key: None,
             copy_binary: false,
             reload: true,
             server: None,
@@ -150,17 +148,24 @@ pub struct ManagedConfig {
     pub theme: String,
     pub watch_clicks: bool,
     pub key: Option<String>,
+    pub screen_key: Option<String>,
     pub disabled: BTreeSet<String>,
     pub extra_extensions: BTreeSet<String>,
 }
 
 impl ManagedConfig {
+    fn screen_shortcut(&self) -> Option<&str> {
+        let key = self.screen_key.as_deref().unwrap_or("cmd+shift+y");
+        (!key.is_empty() && self.key.as_deref() != Some(key)).then_some(key)
+    }
+
     fn with_defaults() -> Self {
         Self {
             binary: None,
             theme: "dark".to_owned(),
             watch_clicks: true,
             key: None,
+            screen_key: None,
             disabled: BTreeSet::new(),
             extra_extensions: BTreeSet::new(),
         }
@@ -432,6 +437,15 @@ pub fn parse_managed_config(content: &str) -> Option<ManagedConfig> {
             } else if v == "true" {
                 cfg.watch_clicks = true;
             }
+        } else if let Some(rest) = t
+            .strip_prefix("screen_key")
+            .and_then(|s| s.trim_start().strip_prefix('='))
+        {
+            cfg.screen_key = if rest.trim().trim_end_matches(',').trim() == "false" {
+                Some(String::new())
+            } else {
+                parse_lua_quoted(rest)
+            };
         } else if let Some(rest) = t.strip_prefix("key").and_then(|s| s.trim_start().strip_prefix('=')) {
             if let Some(v) = parse_lua_quoted(rest) {
                 cfg.key = Some(v);
@@ -481,6 +495,13 @@ pub fn render_managed_block(cfg: &ManagedConfig, binary_path: &Path) -> String {
             fields.push(format!("  key = {},", lua_quote(key)));
         }
     }
+    if let Some(ref key) = cfg.screen_key {
+        if key.is_empty() {
+            fields.push("  screen_key = false,".to_owned());
+        } else {
+            fields.push(format!("  screen_key = {},", lua_quote(key)));
+        }
+    }
     if !cfg.disabled.is_empty() {
         let list: Vec<String> = cfg.disabled.iter().map(|s| lua_quote(s)).collect();
         fields.push(format!("  disabled = {{ {} }},", list.join(", ")));
@@ -496,16 +517,23 @@ pub fn render_managed_block(cfg: &ManagedConfig, binary_path: &Path) -> String {
     )
 }
 
-pub fn render_registration_block(opts: &SetupOptions, binary_path: &Path) -> String {
-    let cfg = ManagedConfig {
-        binary: Some(binary_path.to_string_lossy().into_owned()),
-        theme: opts.theme.clone(),
-        watch_clicks: opts.watch_clicks,
-        key: opts.key.clone(),
-        disabled: opts.disabled.iter().cloned().collect(),
-        extra_extensions: opts.extra_extensions.iter().cloned().collect(),
-    };
-    render_managed_block(&cfg, binary_path)
+// Setup also refreshes the installed Lua files on upgrade. Only replace
+// options the caller supplied, keeping existing bindings and file filters.
+pub fn setup_config(opts: &SetupOptions, existing: &str) -> ManagedConfig {
+    let mut cfg = parse_managed_config(existing).unwrap_or_else(ManagedConfig::with_defaults);
+    if let Some(theme) = &opts.theme {
+        cfg.theme.clone_from(theme);
+    }
+    if let Some(watch) = opts.watch_clicks {
+        cfg.watch_clicks = watch;
+    }
+    if opts.key.is_some() {
+        cfg.key.clone_from(&opts.key);
+    }
+    if opts.screen_key.is_some() {
+        cfg.screen_key.clone_from(&opts.screen_key);
+    }
+    cfg
 }
 
 /// Removes managed rex-preview registration blocks (both current marker blocks and
@@ -670,20 +698,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
         String::new()
     };
 
-    // Preserve previously configured disabled / extra_extensions on re-setup unless explicitly passed.
-    let prev = parse_managed_config(&existing_config);
-    let mut effective_opts = opts.clone();
-    if effective_opts.disabled.is_empty() {
-        if let Some(ref p) = prev {
-            effective_opts.disabled = p.disabled.iter().cloned().collect();
-        }
-    }
-    if effective_opts.extra_extensions.is_empty() {
-        if let Some(ref p) = prev {
-            effective_opts.extra_extensions = p.extra_extensions.iter().cloned().collect();
-        }
-    }
-
+    let cfg = setup_config(opts, &existing_config);
     let had_module = module_dir.exists();
     if had_module {
         copy_dir_recursive(&module_dir, &backup_dir.path().join("rex_preview"))?;
@@ -737,7 +752,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
         stable_bin
     };
 
-    let reg_block = render_registration_block(&effective_opts, &configured_bin);
+    let reg_block = render_managed_block(&cfg, &configured_bin);
     let new_config = upsert_registration(&existing_config, &reg_block);
     if let Err(e) = fs::write(&config_path, &new_config) {
         rollback();
@@ -754,11 +769,15 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     println!("  Module:  {}", module_dir.display());
     println!("  Binary:  {}", configured_bin.display());
     println!(
+        "  Screen:  {} (Preview Link on Screen)",
+        cfg.screen_shortcut().unwrap_or("palette only")
+    );
+    println!(
         "  Clicks:  {}",
-        if opts.watch_clicks {
-            "enabled (auto terminal.url_clicked listener)"
+        if cfg.watch_clicks {
+            "listening for terminal.url_clicked when sent by the client"
         } else {
-            "disabled (manual Command Palette / CLI only)"
+            "disabled"
         }
     );
 
@@ -791,6 +810,7 @@ pub fn run_setup(opts: &SetupOptions) -> Result<(), String> {
     println!();
     println!("Quick test inside Rex:");
     println!("  rex block types --json | grep rexpreview");
+    println!("  rex do rex_preview_latest");
     println!("  rex do rex_preview_open path=/absolute/path/to/README.md");
     println!("Customize enabled file types:");
     println!("  rex-preview config list");
@@ -933,6 +953,7 @@ struct ConfigReport {
     watch_clicks: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    screen_key: Option<String>,
     disabled: Vec<String>,
     extra_extensions: Vec<String>,
     categories: Vec<CategoryReport>,
@@ -1010,6 +1031,7 @@ pub fn run_config(opts: &ConfigOptions) -> Result<(), String> {
             theme: cfg.theme.clone(),
             watch_clicks: cfg.watch_clicks,
             key: cfg.key.clone(),
+            screen_key: cfg.screen_shortcut().map(str::to_owned),
             disabled: cfg.disabled.iter().cloned().collect(),
             extra_extensions: cfg.extra_extensions.iter().cloned().collect(),
             categories,
@@ -1023,11 +1045,15 @@ pub fn run_config(opts: &ConfigOptions) -> Result<(), String> {
             } else {
                 println!("  Theme:        {}", report.theme);
                 println!(
-                    "  Cmd+Click:    {}",
+                    "  Screen key:   {}",
+                    report.screen_key.as_deref().unwrap_or("disabled")
+                );
+                println!(
+                    "  Click events: {}",
                     if report.watch_clicks { "enabled" } else { "disabled" }
                 );
                 if let Some(ref k) = report.key {
-                    println!("  Picker key:   {k}");
+                    println!("  Directory key: {k}");
                 }
             }
             println!();

@@ -2,7 +2,7 @@
 
 Tests real plugin loading, rex config check, rex block types, floating layer
 creation/reuse/raising, live frame rendering via rex capture, real keyboard
-dispatch via rex send-key, .env masking/reveal/re-mask, Git diff, :line jump,
+dispatch via rex send-key, .env highlighting, Git diff, :line jump,
 plugin reload survival, and automatic plugin-level terminal.url_clicked attachment.
 """
 import json
@@ -10,7 +10,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -70,7 +69,7 @@ def main():
             str(BIN), "setup",
             "--config", str(cli_init),
             "--lua-dir", str(ROOT / "lua"),
-            "--theme", "light",
+            "--theme", "light", "--screen-key", "cmd+alt+y", "--key", "cmd+shift+o",
             "--no-reload",
         ])
         assert cli_init.read_text().count('require("rex_preview")') == 1
@@ -78,6 +77,7 @@ def main():
         # Verify `rex-preview config disable / list / enable / reset`
         run_cmd([str(BIN), "config", "disable", "html", "csv", ".rs", "--config", str(cli_init), "--no-reload"])
         cfg_json = json.loads(run_cmd([str(BIN), "config", "list", "--json", "--config", str(cli_init)]).stdout)
+        assert cfg_json["screen_key"] == "cmd+alt+y" and cfg_json["key"] == "cmd+shift+o"
         assert cfg_json["disabled"] == ["csv", "html", "rs"], cfg_json
         cat_map = {c["name"]: c["enabled"] for c in cfg_json["categories"]}
         assert cat_map["html"] is False and cat_map["csv"] is False and cat_map["markdown"] is True
@@ -87,6 +87,11 @@ def main():
         run_cmd([str(BIN), "config", "reset", "--config", str(cli_init), "--no-reload"])
         cfg_json3 = json.loads(run_cmd([str(BIN), "config", "list", "--json", "--config", str(cli_init)]).stdout)
         assert cfg_json3["disabled"] == [] and cfg_json3["extra_extensions"] == []
+        run_cmd([str(BIN), "setup", "--no-screen-key", "--config", str(cli_init),
+                 "--lua-dir", str(ROOT / "lua"), "--no-reload"])
+        disabled_key = json.loads(run_cmd([str(BIN), "config", "list", "--json", "--config", str(cli_init)]).stdout)
+        assert disabled_key["screen_key"] is None and disabled_key["key"] == "cmd+shift+o"
+        assert disabled_key["theme"] == "light"
         doc_out = run_cmd([str(BIN), "doctor", "--config", str(cli_init)]).stdout
         assert "Registered:   yes" in doc_out and "complete" in doc_out, doc_out
         # One-command uninstall preserves user config and removes rex_preview cleanly
@@ -96,7 +101,7 @@ def main():
         assert 'pane.split' in cli_init.read_text()
         # Idempotent second uninstall succeeds cleanly
         run_cmd([str(BIN), "uninstall", "--config", str(cli_init), "--no-reload"])
-        print("OK 0/13: rex-preview setup, config (disable/enable/list/reset), doctor, and uninstall CLI verified")
+        print("OK 0/16: rex-preview setup, config (disable/enable/list/reset), doctor, and uninstall CLI verified")
 
         # 1. Verify `rex config check` with ZERO errors and ZERO warnings!
         check_cp = run_cmd(["rex", "config", "check", "--json", str(init_lua)])
@@ -105,7 +110,7 @@ def main():
         warnings = check_data.get("warnings") or []
         assert not diags, f"Unexpected config diagnostics: {check_data}"
         assert not warnings, f"Unexpected config warnings: {check_data}"
-        print("OK 1/13: rex config check passed with 0 errors and 0 warnings")
+        print("OK 1/16: rex config check passed with 0 errors and 0 warnings")
 
         # 2. Launch isolated Rex server
         sock = tmp / "server.sock"
@@ -189,13 +194,13 @@ def main():
                 ("q", "close"),
             ]:
                 assert key_map.get(expected_key) == expected_action, f"Missing key {expected_key}->{expected_action} in {key_map}"
-            print("OK 2/13: org.rexpreview.file registered with options_schema & all rebindable keys")
+            print("OK 2/16: org.rexpreview.file registered with options_schema & all rebindable keys")
 
             # Verify automatic plugin-level event attachment (no watch.lua required!)
             time.sleep(0.2)
             srv_log = log_path.read_text()
             assert "netapi_method=session.attach_all" in srv_log and "plugin=rex_preview" in srv_log, srv_log
-            print("OK 3/13: rex_preview plugin auto-attached to server events (session.attach_all)")
+            print("OK 3/16: rex_preview plugin auto-attached to server events (session.attach_all)")
 
             # 3. Create a live session with a terminal block
             sess = rex("new", "e2e", "--json", parse_json=True)
@@ -216,7 +221,7 @@ def main():
             view = rex("session", "inspect", sid, "--json", parse_json=True)
             floating_layers = [l for l in view["windows"][0]["layers"] if l["kind"] == "floating"]
             assert len(floating_layers) == 1, f"Expected 1 floating layer: {view}"
-            print("OK 4/13: rex_preview_open opened floating layer (local host_id accepted!)")
+            print("OK 4/16: rex_preview_open opened floating layer (local host_id accepted!)")
 
             def wait_capture(bid, pred, desc, timeout=2.5):
                 deadline = time.time() + timeout
@@ -238,7 +243,7 @@ def main():
             assert "Scroll" in screen and "Close" in screen, f"Footer missing:\n{screen}"
             st = rex("block", "call", "-s", sid, "-b", preview_id, "status", parse_json=True)
             assert st["kind"] == "markdown" and st["renderer"] == "glow" and st["rows"] > 5
-            print(f"OK 5/13: real capture verified Markdown UI (renderer={st['renderer']}, rows={st['rows']})")
+            print(f"OK 5/16: real capture verified Markdown UI (renderer={st['renderer']}, rows={st['rows']})")
 
             # 6. Test interactive keyboard actions: raw mode `m`, line numbers `#`, help `?`, search, Esc dismiss
             rex("send-key", "-s", sid, "-b", preview_id, "m")
@@ -261,7 +266,7 @@ def main():
             wait_capture(preview_id, lambda s: "Find: Rex" in s, "search banner")
             rex("send-key", "-s", sid, "-b", preview_id, "esc")
             wait_capture(preview_id, lambda s: "Find: Rex" not in s, "search cleared")
-            print("OK 6/13: real key dispatch verified (m raw, # line numbers, ? help, / search, Esc layered dismiss)")
+            print("OK 6/16: real key dispatch verified (m raw, # line numbers, ? help, / search, Esc layered dismiss)")
 
             # 7. Reuse existing floating block when opening CSV (via xan) & code:line
             csv_path = str((ROOT / "examples/metrics.csv").resolve())
@@ -284,7 +289,7 @@ def main():
             wait_capture(preview_id, lambda s: "main.rs" in s, "main.rs loaded")
             st_jump = rex("block", "call", "-s", sid, "-b", preview_id, "status", parse_json=True)
             assert st_jump["offset"] > 0, f"Expected scrolled offset for :40 jump: {st_jump}"
-            print(f"OK 7/13: floating layer reused for CSV (xan) & :40 line jump (offset={st_jump['offset']})")
+            print(f"OK 7/16: floating layer reused for CSV (xan) & :40 line jump (offset={st_jump['offset']})")
 
             # 8. .env rendered via bat DotENV
             env_path = str((ROOT / "examples/.env.example").resolve())
@@ -295,7 +300,7 @@ def main():
                 ".env bat DotENV view",
             )
             assert "PORT=3000" in env_screen, env_screen
-            print("OK 8/13: .env preview verified via bat DotENV")
+            print("OK 8/16: .env preview verified via bat DotENV")
 
             # 9. Git diff toggle (`d`) on real modified repo file -> delta
             repo = tmp / "gitrepo"
@@ -310,7 +315,7 @@ def main():
             wait_capture(preview_id, lambda s: "demo.txt" in s and "gamma" in s, "demo.txt loaded")
             rex("send-key", "-s", sid, "-b", preview_id, "d")
             wait_capture(preview_id, lambda s: "beta" in s and "gamma" in s and "delta" in s, "git diff view")
-            print("OK 9/13: Git diff toggle (d) verified via delta on real modified file")
+            print("OK 9/16: Git diff toggle (d) verified via delta on real modified file")
 
             # 10. Plugin restart survival via persisted self.state (takes precedence over initial options)
             rex("do", "-s", sid, "-b", term_id, "rex_preview_open", f"path={env_path}", "--json", parse_json=True)
@@ -323,7 +328,7 @@ def main():
             rex("block", "call", "-s", sid, "-b", preview_id, "resize", '{"columns":92,"rows":24}')
             after_reload = wait_capture(preview_id, lambda s: ".env.example" in s and "API_TOKEN" in s, ".env restored after plugin restart", timeout=3.5)
             assert "PORT=3000" in after_reload, after_reload
-            print("OK 10/13: server.plugin_restart survived with latest file restored from self.state")
+            print("OK 10/16: server.plugin_restart survived with latest file restored from self.state")
 
             # 11. file:// URL with %20 & #L fragment + relative path + remote host_id rejection in real Rex Lua 5.1
             url_file = tmp / "space report.md"
@@ -346,7 +351,7 @@ def main():
             )
             chk = rex("do", "-s", sid, "-e", lua_check, "--json", parse_json=True)
             assert chk.get("ok") is True
-            print("OK 11/13: file://%20#L5 routing & local-vs-remote host_id verification passed in real Rex Lua 5.1")
+            print("OK 11/16: file://%20#L5 routing & local-vs-remote host_id verification passed in real Rex Lua 5.1")
 
             # 12. Live `rex-preview config disable / enable` reloads server and toggles CSV support!
             run_cmd([str(BIN), "config", "disable", "csv", "--config", str(init_lua), "-S", endpoint])
@@ -364,14 +369,56 @@ def main():
             )
             assert reenabled["reused"] is True
             wait_capture(preview_id, lambda s: "metrics.csv" in s and "xan" in s, "re-enabled CSV preview")
-            print("OK 12/13: live rex-preview config disable/enable reloaded server & toggled CSV handling")
+            print("OK 12/16: live rex-preview config disable/enable reloaded server & toggled CSV handling")
 
             # 13. Esc closes the floating preview block cleanly!
             rex("send-key", "-s", sid, "-b", preview_id, "esc")
             time.sleep(0.3)
             blocks_after = rex("block", "ls", "-s", sid, "--json", parse_json=True)["blocks"]
             assert len(blocks_after) == 1 and blocks_after[0]["block_id"] == term_id, blocks_after
-            print("OK 13/13: Esc closed floating preview block cleanly, leaving terminal intact")
+            print("OK 13/16: Esc closed floating preview block cleanly, leaving terminal intact")
+
+            # 14. Keep an independently created tiled preview while opening a float.
+            bindings = rex("keymap", "--json", parse_json=True)["bindings"]
+            assert any(b["action"] == "rex_preview_screen" and set(b["keys"][0].split("+")) == {"cmd", "shift", "y"}
+                       for b in bindings), bindings
+
+            def terminal_with(text):
+                result = rex("run", "-s", sid, "--cwd", str(ROOT), "--shell=none", "--json", "--",
+                             "/bin/sh", "-c", 'printf "%s\\n" "$1"; exec sleep 90', "test", text, parse_json=True)
+                return result["block_ids"][0]
+
+            term_id = terminal_with("examples/metrics.csv\n" + "\n" * 100 +
+                                    f"\033]8;;{file_url}-L6\033\\Open report\033]8;;\033\\")
+            wait_capture(term_id, lambda s: "Open report" in s, "OSC 8 terminal link")
+            split_id = rex("block", "new", "-s", sid, "-b", term_id, "org.rexpreview.file",
+                           json.dumps({"path": report_md})).strip()
+            rex("block", "call", "-s", sid, "-b", split_id, "resize", '{"columns":92,"rows":24}')
+            wait_capture(split_id, lambda s: "report.md" in s and "glow" in s, "tiled markdown")
+            opened = rex("do", "-s", sid, "-b", term_id, "rex_preview_screen", "--json", parse_json=True)
+            assert opened["reused"] is False and opened["block_id"] != split_id, opened
+            assert opened["path"] == str(url_file.resolve()) and opened["line"] == 5, opened
+            preview_id = opened["block_id"]
+            rex("block", "call", "-s", sid, "-b", preview_id, "resize", '{"columns":92,"rows":24}')
+            wait_capture(preview_id, lambda s: "Space Heading" in s, "screen link preview")
+            print("OK 14/16: default shortcut, OSC 8 single link, scrollback exclusion, independent tiled preview")
+
+            # 15. Repeated shortcut from a float must scan the same underlying terminal.
+            again = rex("do", "-s", sid, "-b", preview_id, "rex_preview_latest", "--json", parse_json=True)
+            assert again["reused"] and again["block_id"] == preview_id and again["line"] == 5, again
+            split_st = rex("block", "call", "-s", sid, "-b", split_id, "status", parse_json=True)
+            assert split_st["path"] == report_md, split_st
+            print("OK 15/16: latest from a focused preview reuses the float and leaves the split unchanged")
+
+            # 16. Verify newest-first ordering, CWD resolution, ANSI stripping and line ranges.
+            term_id = terminal_with("examples/metrics.csv\n\033[36msrc/main.rs:42-46\033[0m\n"
+                                    "missing.md https://example.com/README.md")
+            wait_capture(term_id, lambda s: "missing.md" in s, "plain file paths")
+            latest = rex("do", "-s", sid, "-b", term_id, "rex_preview_latest", "--json", parse_json=True)
+            assert latest["path"] == str(ROOT / "src/main.rs") and latest["line"] == 42, latest
+            rex("block", "call", "-s", sid, "-b", latest["block_id"], "resize", '{"columns":92,"rows":24}')
+            wait_capture(latest["block_id"], lambda s: "main.rs" in s and "bat" in s, "plain path preview")
+            print("OK 16/16: latest relative path with ANSI and :42-46, missing files and web URLs ignored")
 
             # Ensure no Lua runtime errors occurred in plugin logs
             final_log = log_path.read_text()
@@ -388,7 +435,7 @@ def main():
                 server.wait()
             log_file.close()
 
-    print("\nALL 13 REAL REX 1.1.0-PREVIEW.4 E2E CHECKS PASSED!")
+    print("\nALL REAL REX 1.1.0-PREVIEW.4 E2E CHECKS PASSED!")
 
 
 if __name__ == "__main__":

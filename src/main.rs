@@ -269,7 +269,10 @@ Setup options:\n  \
 --copy-binary          Copy the rex-preview binary into rex_preview/bin/\n  \
 --theme dark|light     Default preview theme (default: dark)\n  \
 --no-watch-clicks      Disable automatic terminal.url_clicked listener\n  \
---key SHORTCUT         Bind a shortcut to rex_preview_pick (e.g. cmd+shift+p)\n  \
+--watch-clicks         Re-enable the terminal.url_clicked listener\n  \
+--key SHORTCUT         Bind a shortcut to the directory picker\n  \
+--screen-key SHORTCUT  Bind Preview Link on Screen (default: cmd+shift+y)\n  \
+--no-screen-key        Leave Preview Link on Screen unbound\n  \
 --no-reload            Do not run 'rex config reload' after saving\n  \
 -S, --server ENDPOINT  Pass -S ENDPOINT to 'rex config reload'\n\n\
 Uninstall options:\n  \
@@ -304,8 +307,8 @@ fn run_setup_cli(args: &[String]) -> i32 {
                 opts.copy_binary = true;
                 Ok(())
             }
-            "--no-watch-clicks" => {
-                opts.watch_clicks = false;
+            "--watch-clicks" | "--no-watch-clicks" => {
+                opts.watch_clicks = Some(a == "--watch-clicks");
                 Ok(())
             }
             "--no-reload" => {
@@ -323,12 +326,17 @@ fn run_setup_cli(args: &[String]) -> i32 {
             }
             "--theme" => next_flag_value(args, &mut i, a).and_then(|v| {
                 if v == "dark" || v == "light" {
-                    opts.theme = v;
+                    opts.theme = Some(v);
                     Ok(())
                 } else {
                     Err("--theme must be 'dark' or 'light'".to_owned())
                 }
             }),
+            "--screen-key" => next_flag_value(args, &mut i, a).map(|v| opts.screen_key = Some(v)),
+            "--no-screen-key" => {
+                opts.screen_key = Some(String::new());
+                Ok(())
+            }
             "--key" => next_flag_value(args, &mut i, a).map(|v| opts.key = Some(v)),
             "-S" | "--server" => next_flag_value(args, &mut i, a).map(|v| opts.server = Some(v)),
             _ => Err(format!("Unknown setup option: {a}")),
@@ -613,13 +621,13 @@ mod tests {
     fn setup_registration_upsert_and_strip_preserves_user_config() {
         let user_cfg = "rex.bind(\"cmd+d\", \"pane.split\", { direction = \"right\" })\n";
         let opts = SetupOptions {
-            theme: "light".to_owned(),
-            watch_clicks: false,
+            theme: Some("light".to_owned()),
+            watch_clicks: Some(false),
             key: Some("cmd+shift+p".to_owned()),
             ..SetupOptions::default()
         };
-        let block =
-            setup::render_registration_block(&opts, Path::new("/opt/homebrew/bin/rex-preview"));
+        let cfg = setup::setup_config(&opts, user_cfg);
+        let block = setup::render_managed_block(&cfg, Path::new("/opt/homebrew/bin/rex-preview"));
         assert!(block.contains("binary = \"/opt/homebrew/bin/rex-preview\""));
         assert!(block.contains("theme = \"light\""));
         assert!(block.contains("watch_clicks = false"));
@@ -643,6 +651,27 @@ mod tests {
         let (stripped_legacy, removed_legacy) = setup::strip_registration(&legacy);
         assert!(removed_legacy);
         assert_eq!(stripped_legacy, user_cfg);
+    }
+
+    #[test]
+    fn screen_key_survives_setup_and_config_changes() {
+        let bin = Path::new("/opt/homebrew/bin/rex-preview");
+        for key in ["cmd+alt+y", ""] {
+            let opts = SetupOptions {
+                screen_key: Some(key.to_owned()),
+                key: Some("cmd+shift+o".to_owned()),
+                watch_clicks: Some(false),
+                ..SetupOptions::default()
+            };
+            let block = setup::render_managed_block(&setup::setup_config(&opts, ""), bin);
+            let mut cfg = setup::setup_config(&SetupOptions::default(), &block);
+            setup::apply_config_mutation(&mut cfg, &ConfigAction::Reset).unwrap();
+            let updated = setup::render_managed_block(&cfg, bin);
+            assert_eq!(updated, block);
+            assert_eq!(cfg.screen_key.as_deref(), Some(key));
+            assert_eq!(cfg.key.as_deref(), Some("cmd+shift+o"));
+            assert!(!cfg.watch_clicks);
+        }
     }
 
     #[test]

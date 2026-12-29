@@ -50,6 +50,7 @@ end
 function M.setup(opts)
   opts = opts or {}
   saved_opts = opts
+  local filter = { disabled = opts.disabled, extra_extensions = opts.extra_extensions }
   if not rex.plugin then
     error("Rex Preview requires Rex Server 1.1.0-preview.4+", 0)
   end
@@ -109,10 +110,7 @@ function M.setup(opts)
       if not (rex.ui and rex.ui.pick) then
         error("Interactive picker requires Rex client UI", 0)
       end
-      local cwd, items = router.list_cwd_files(ctx, {
-        disabled = saved_opts.disabled,
-        extra_extensions = saved_opts.extra_extensions,
-      })
+      local cwd, items, src = router.list_cwd_files(ctx, filter)
       if not items or #items == 0 then
         error("No supported files found in " .. tostring(cwd or "current directory"), 0)
       end
@@ -122,12 +120,62 @@ function M.setup(opts)
         items = items,
       }
       if not chosen then return nil end
-      local result, err = invoke_file(ctx, chosen)
+      local result, err = invoke_file(src, chosen)
       if not result then error(tostring(err), 0) end
       return result
     end,
   }
 
+  local function preview_screen(ctx, latest)
+    local src, items, issue = router.list_screen_links(ctx, filter)
+    if not items then error(tostring(issue), 0) end
+    if #items == 0 then error("No supported local files found on screen", 0) end
+    local chosen = items[1].id
+    if not latest and #items > 1 then
+      if not (rex.ui and rex.ui.pick) then
+        error("Use rex_preview_latest without a Rex client UI", 0)
+      end
+      local why, detail
+      chosen, why, detail = rex.ui.pick{
+        title = "Preview Link on Screen",
+        placeholder = "Filter files by name or path",
+        items = items,
+      }
+      if why == "unsupported" or why == "no_client" then
+        error("Use rex_preview_latest without a Rex client UI", 0)
+      end
+      if why and why ~= "cancelled" then error(detail or why, 0) end
+      if not chosen then return nil end
+    end
+    local result, err = invoke_file(src, chosen)
+    if not result then error(tostring(err), 0) end
+    return result
+  end
+
+  rex.action{
+    name = "rex_preview_screen",
+    title = "Preview Link on Screen…",
+    category = "Preview",
+    keywords = "preview pick file link screen terminal",
+    description = "Choose a file on the active terminal screen or open the only match",
+    args = {},
+    run = function(ctx) return preview_screen(ctx, false) end,
+  }
+  rex.action{
+    name = "rex_preview_latest",
+    title = "Preview Latest Link",
+    category = "Preview",
+    keywords = "preview latest last file link screen terminal",
+    description = "Open the first file on the newest matching terminal line",
+    args = {},
+    run = function(ctx) return preview_screen(ctx, true) end,
+  }
+
+  local screen_key = opts.screen_key
+  if screen_key == nil then screen_key = "cmd+shift+y" end
+  if type(screen_key) == "string" and screen_key ~= "" and screen_key ~= opts.key then
+    rex.bind(screen_key, "rex_preview_screen")
+  end
   if type(opts.key) == "string" and opts.key ~= "" then
     rex.bind(opts.key, "rex_preview_pick")
   end

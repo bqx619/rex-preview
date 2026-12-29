@@ -16,6 +16,7 @@ lua.execute(r'''
 package.path = REPO_LUA .. "?.lua;" .. package.path
 calls = {}
 events = {}
+bindings = {}
 rex = {
   fs = {
     exists = function(_) return false end,
@@ -31,8 +32,8 @@ function rex.call(name, args)
   end
   if name == "session.list_blocks" then
     local list = {
-      { block_id = "block:source", window_id = "window:1", host_id = host_id, placement = "placed" },
-      { block_id = "block:remote", window_id = "window:1", host_id = "remote-host-uuid", placement = "placed" },
+      { block_id = "block:source", window_id = "window:1", creator_name = "com.superlogical.terminal", host_id = host_id, placement = "placed" },
+      { block_id = "block:remote", window_id = "window:1", creator_name = "com.superlogical.terminal", host_id = "remote-host-uuid", placement = "placed" },
     }
     if preview_open then
       table.insert(list, {
@@ -45,6 +46,14 @@ function rex.call(name, args)
       })
     end
     return { blocks = list }
+  end
+  if name == "session.view" then
+    return { windows = { { window_id = "window:1", layers = { { kind = "floating", layer_id = "layer:1" } } } } }
+  end
+  if name == "com.superlogical.terminal.format" then
+    assert(args.args.area.from.tag == "active" and args.args.format == "vt" and args.args.unwrap)
+    assert(args.block_id == "block:source")
+    return { content = screen }
   end
   if name == "com.superlogical.terminal.process" then
     return { foreground = { cwd = "/Users/tester/proj" }, home = "/Users/tester" }
@@ -63,6 +72,7 @@ function rex.call(name, args)
 end
 function rex.plugin(args) plugin = args end
 function rex.action(args) actions = actions or {}; actions[args.name] = args end
+function rex.bind(key, action) bindings[key] = action end
 function rex.on(name, fn) events[name] = fn end
 ''')
 
@@ -101,6 +111,8 @@ assert(plugin.module == "rex_preview.block")
 assert(plugin.settings.watch_clicks == true)
 assert(actions["rex_preview_open"] ~= nil)
 assert(actions["rex_preview_pick"] ~= nil)
+assert(bindings["cmd+shift+y"] == "rex_preview_screen")
+assert(actions.rex_preview_latest and actions.rex_preview_screen)
 assert(events["terminal.url_clicked"] == nil)
 
 -- 4. Watch routes local clicks (including host_id == server.status.host_id!), ignores https and remote blocks
@@ -156,6 +168,62 @@ for i = before_reopen + 1, #calls do
   end
 end
 assert(reopened)
+
+-- 9. Mixed VT output, duplicate targets, unsupported schemes and disabled extensions.
+local cwd = "/Users/tester/proj"
+local paths = {
+  [cwd .. "/README.md"] = "file", [cwd .. "/src/main.rs"] = "file",
+  [cwd .. "/schema.prisma"] = "file", [cwd .. "/metrics.csv"] = "file",
+  [cwd .. "/folder.md"] = "dir", ["/Users/tester/notes.md"] = "file",
+  ["/tmp/space report.md"] = "file", ["/tmp/other.md"] = "file",
+}
+rex.fs.stat = function(path) if paths[path] then return {kind = paths[path]} end end
+rex.fs.exists = function(path) return paths[path] ~= nil end
+screen = table.concat({
+  "README.md:8 README.md:8 README.md",
+  "b/src/main.rs:55:12:message",
+  "schema.prisma metrics.csv folder.md missing.md",
+  "【~/notes.md】， \27[33mREADME.md:42-55\27[0m",
+  "\27]8;;https://example.org\7/tmp/other.md\27]8;;\7",
+  "\27]8;;file://foreign/tmp/other.md\27\\/tmp/other.md\27]8;;\27\\",
+  "\27]8;id=abc;file:///tmp/space%20report.md#L7-L13\7README.md\27]8;;\7",
+}, "\n")
+bindings = {}
+M.setup({ disabled = { "csv" }, extra_extensions = { "prisma" }, screen_key = "alt+y", key = "alt+o" })
+assert(bindings["alt+y"] == "rex_preview_screen" and bindings["alt+o"] == "rex_preview_pick")
+assert(not bindings["cmd+shift+y"])
+local picked
+rex.ui = { pick = function(spec)
+  picked = spec.items
+  return picked[3].id
+end }
+local result = actions.rex_preview_screen.run(ctx)
+assert(#picked == 6, #picked)
+assert(picked[1].title == "space report.md:7" and picked[1].detail == "markdown · glow")
+assert(picked[2].title == "notes.md" and picked[2].subtitle == "~")
+assert(picked[3].title == "README.md:42" and picked[3].subtitle == "~/proj")
+assert(picked[4].title == "schema.prisma" and picked[4].detail == "file · bat")
+assert(picked[5].title == "main.rs:55" and picked[6].title == "README.md:8")
+assert(result.reused and result.path == cwd .. "/README.md" and result.line == 42)
+rex.ui.pick = function() return nil, "cancelled" end
+assert(actions.rex_preview_screen.run(ctx) == nil)
+local latest = actions.rex_preview_latest.run(ctx)
+assert(latest.path == "/tmp/space report.md" and latest.line == 7)
+screen = "README.md:7:3"
+local single = actions.rex_preview_screen.run(ctx)
+assert(single.line == 7 and single.path == cwd .. "/README.md")
+screen = "missing.md folder.md metrics.csv https://example.org/index.md"
+local ok, err = pcall(actions.rex_preview_screen.run, ctx)
+assert(not ok and tostring(err):find("No supported local files"))
+ok, err = pcall(actions.rex_preview_latest.run, { session_id = "session:1", block_id = "block:remote" })
+assert(not ok and tostring(err):find("Remote"))
+local many = {}
+for i = 1, 75 do many[i] = "README.md:" .. i end
+local capped = M.router.extract_links_from_vt(table.concat(many, "\n"), {cwd = cwd})
+assert(#capped == 50 and capped[1].title == "README.md:75" and capped[50].title == "README.md:26")
+bindings = {}
+M.setup({ screen_key = false })
+assert(next(bindings) == nil)
 ''')
 
 # Exercise block.lua methods, mode toggles, search, and close
@@ -164,7 +232,7 @@ calls = {}
 rex.settings = { binary = "/tmp/rex-preview", theme = "dark", watch_clicks = false }
 rex.tui = { style = function(_) return function(s) return s end end }
 rex.block_type = function(spec) block = spec end
-rex.exec = function(argv, _) last_argv = argv; return { stdout = "fixture" } end
+rex.exec = setmetatable({}, { __call = function(_, argv) last_argv = argv; return { stdout = "fixture" } end })
 rex.json = {
   decode = function(_)
     return {
@@ -212,4 +280,4 @@ local d2 = block.methods.dismiss.run(b)
 assert(d2.closed == true and closed == true)
 ''')
 
-print("PASS Lua contract: URL/location parsing, host_id verification, floating layer reuse/raise, block actions")
+print("PASS Lua contract: URL/location parsing, host_id verification, screen picker, floating layer reuse/raise, block actions")

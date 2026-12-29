@@ -358,7 +358,7 @@ local function load_file(b, args)
     return { ok = false, error = "Invalid path" }
   end
   b.state.path = args.path
-  b.state.origin = args.origin or b.state.origin
+  if args.origin and args.origin ~= b.id then b.state.origin = args.origin end
   b.state.session_id = args.session_id or b.state.session_id
   b.state.block_id = args.block_id or b.id or b.state.block_id
   b.state.mode = args.mode or "auto"
@@ -517,7 +517,7 @@ local function draw(b, frame)
   if data.error then
     frame:print(2, body_top + 1, CHROME.error_text(truncate_text(data.error, math.max(1, w - 3))))
   elseif not b.state.path then
-    frame:print(2, body_top + 1, CHROME.dim("No file loaded. Use Preview File or Cmd+Click a supported file path."))
+    frame:print(2, body_top + 1, CHROME.dim("No file loaded. Choose Preview File from the command palette."))
   elseif not b.cache.result then
     frame:print(2, body_top + 1, CHROME.dim("Loading " .. title .. "…"))
   else
@@ -766,6 +766,7 @@ rex.block_type{
         local data = b.cache.result or {}
         return {
           path = b.state.path,
+          origin = b.state.origin,
           mode = b.state.mode or "auto",
           kind = data.kind,
           renderer = data.renderer,
