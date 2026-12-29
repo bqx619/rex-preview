@@ -113,6 +113,10 @@ with tempfile.TemporaryDirectory(prefix="rex-preview-test-") as tmp:
     csv_d = render(examples / "metrics.csv", width=90, env=cli_env)
     assert csv_d["kind"] == "csv" and csv_d["renderer"] == "xan"
     assert "Markdown" in text(csv_d) and "glow" in text(csv_d) and colored(csv_d)
+    tsv = root / "two columns.tsv"
+    tsv.write_text("name\tvalue\nfirst\t1\nsecond\t2\n")
+    tsv_d = render(tsv, env={**cli_env, "XAN_VIEW_ARGS": "--limit 1 --color never"})
+    assert tsv_d["renderer"] == "xan" and "second" in text(tsv_d) and colored(tsv_d)
 
     # 7. HTML source preview -> bat with honest no-browser notice
     html_d = render(examples / "report.html", env=cli_env)

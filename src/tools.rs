@@ -249,16 +249,8 @@ pub fn run_jq(raw: &[u8]) -> Result<Vec<u8>, ExecError> {
 /// Runs xan (`medialab/xan`) to render CSV/TSV as a colored Unicode table.
 pub fn run_xan(raw: &[u8], width: usize, tsv: bool) -> Result<Vec<u8>, ExecError> {
     let sw = width.to_string();
-    let mut args = vec![
-        "view",
-        "--ignore-env",
-        "--no-pager",
-        "--color",
-        "always",
-        "--cols",
-        &sw,
-        "-A",
-    ];
+    // Paging is opt-in. run() clears XAN_VIEW_ARGS, including any --pager.
+    let mut args = vec!["view", "--color", "always", "--cols", &sw, "-A"];
     if tsv {
         args.push("-d");
         args.push("\t");
