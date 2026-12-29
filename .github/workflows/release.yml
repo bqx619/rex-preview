@@ -65,3 +65,81 @@ jobs:
         with:
           generate_release_notes: true
           files: dist/*
+
+  update-homebrew-tap:
+    needs: publish
+    if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update Formula/rex-preview.rb in bqx619/homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          TARBALL_URL="https://github.com/bqx619/rex-preview/archive/refs/tags/${TAG}.tar.gz"
+          curl -fsSL "$TARBALL_URL" -o release.tar.gz
+          SHA256="$(sha256sum release.tar.gz | awk '{print $1}')"
+
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/bqx619/homebrew-tap.git" tap
+          cd tap
+          python3 - "$TARBALL_URL" "$SHA256" <<'PY'
+          import sys, textwrap
+          url, sha = sys.argv[1], sys.argv[2]
+          formula = textwrap.dedent(f'''\
+          class RexPreview < Formula
+            desc "Read-only floating file preview custom block for Rex"
+            homepage "https://github.com/bqx619/rex-preview"
+            url "{url}"
+            sha256 "{sha}"
+            license "MIT"
+            head "https://github.com/bqx619/rex-preview.git", branch: "main"
+
+            depends_on "rust" => :build
+            depends_on "bat"
+            depends_on "git-delta"
+            depends_on "glow"
+            depends_on "jq"
+            depends_on "xan"
+
+            def install
+              system "cargo", "install", *std_cargo_args
+              (pkgshare/"lua").install Dir["lua/*.lua"]
+            end
+
+            def caveats
+              <<~EOS
+                Configure Rex Preview in Rex with one command:
+                  rex-preview setup
+
+                Enable or disable specific file types (disabled types fall back to Rex default):
+                  rex-preview config list
+                  rex-preview config disable html csv
+                  rex-preview config enable html
+
+                Remove Rex Preview from Rex configuration with one command:
+                  rex-preview uninstall
+
+                Inspect Rex integration and detected CLI renderers:
+                  rex-preview doctor
+              EOS
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{{bin}}/rex-preview --version")
+              assert_match "glow", shell_output("#{{bin}}/rex-preview tools")
+              assert_match "xan", shell_output("#{{bin}}/rex-preview tools")
+              (testpath/"sample.md").write("# Hello Rex\\n")
+              out = shell_output("#{{bin}}/rex-preview render #{{testpath}}/sample.md 80")
+              assert_match "Hello Rex", out
+            end
+          end
+          ''')
+          open("Formula/rex-preview.rb", "w").write(formula)
+          PY
+          ruby -c Formula/rex-preview.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/rex-preview.rb
+          git commit -m "chore(rex-preview): bump formula to ${VERSION}"
+          git push origin main

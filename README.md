@@ -34,11 +34,10 @@ No PTY, shell wrapper, file manager, or embedded browser: a lightweight Rust wor
 
 ### Option 1: Homebrew Tap (Recommended)
 
-Installs `rex-preview` together with `glow`, `git-delta`, `bat`, `jq`, and `xan`:
+Installs `rex-preview` together with `glow`, `git-delta`, `bat`, `jq`, and `xan` in one command (hosted at [`bqx619/homebrew-tap`](https://github.com/bqx619/homebrew-tap)):
 
 ```sh
-brew tap bqx619/rex-preview https://github.com/bqx619/rex-preview.git
-brew install bqx619/rex-preview/rex-preview
+brew install bqx619/tap/rex-preview
 ```
 
 Configure Rex in one command:

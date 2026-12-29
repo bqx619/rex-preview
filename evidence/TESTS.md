@@ -13,7 +13,7 @@ tests exercise both explicit missing-tool error reporting and PATH-injected ANSI
   missing-tool install hints, idempotent `init.lua` registration upsert/strip, and
   `rex-preview config` parse/disable/enable/reset roundtrip).
 - `cargo build --locked --offline --release`: passed cleanly with zero warnings.
-- `ruby -c Formula/rex-preview.rb` & `sh -n install.sh`: passed cleanly.
+- `sh -n install.sh` & `ruby -c` on `bqx619/homebrew-tap` `Formula/rex-preview.rb`: passed cleanly.
 - `python3 tests/renderers.py`: passed (`tools` subcommand, strict missing-tool error
   reporting with empty PATH, `glow` with v2 flag retry, `delta`, `bat`, `jq`, `xan`,
   HTML source preview with no-browser notice, `.env` via `bat` DotENV, Git HEAD diff

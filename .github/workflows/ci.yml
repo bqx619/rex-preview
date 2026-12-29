@@ -27,7 +27,5 @@ jobs:
       - name: Run renderer integration tests
         run: python3 tests/renderers.py
 
-      - name: Verify installer and Homebrew formula syntax
-        run: |
-          sh -n install.sh
-          ruby -c Formula/rex-preview.rb
+      - name: Verify installer script syntax
+        run: sh -n install.sh
