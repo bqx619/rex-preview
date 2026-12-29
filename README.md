@@ -4,6 +4,14 @@ A read-only floating file previewer built on the native **Rex Server 1.1.0-previ
 
 No PTY, shell wrapper, file manager, or embedded browser: a lightweight Rust worker delegates every file format to battle-tested open-source CLI renderers (`glow`, `git-delta`, `bat`, `jq`, and `xan`) and streams sanitized styled spans to a native Rex floating custom block (`org.rexpreview.file`).
 
+<p align="center">
+  <img src="assets/demo.gif" alt="Rex Preview demo showing Cmd+Click floating previews for Markdown, CSV, Git diff, code line jump, search, and per-type config" width="820" />
+</p>
+
+<p align="center">
+  <em>Watch the <a href="assets/demo.mp4">full HD demo video (MP4)</a></em>
+</p>
+
 ## Features
 
 - **Zero-daemon Cmd+Click file preview**: Subscribes to `terminal.url_clicked` directly inside the server-managed Lua plugin process (`session.attach_all`). Once installed and reloaded, clicking supported file links in any Rex session pops open a floating preview layer — no background watcher script needed (opt out with `watch_clicks = false`).
