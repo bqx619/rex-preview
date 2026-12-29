@@ -23,6 +23,11 @@ class RexPreview < Formula
       Configure Rex Preview in Rex with one command:
         rex-preview setup
 
+      Enable or disable specific file types (disabled types fall back to Rex default):
+        rex-preview config list
+        rex-preview config disable html csv
+        rex-preview config enable html
+
       Remove Rex Preview from Rex configuration with one command:
         rex-preview uninstall
 

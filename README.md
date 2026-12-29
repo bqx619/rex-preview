@@ -11,7 +11,7 @@ No PTY, shell wrapper, file manager, or embedded browser: a lightweight Rust wor
 - **Single-window floating reuse**: Clicking another file in the same window reuses the existing floating preview block, automatically unminimizing, raising, and focusing it via `session.set_layer_state{ state = "normal", focus = true }`.
 - **Dedicated CLI rendering per file type**: Automatically merges `rex.exec.login_path()` so Homebrew/mise/cargo tools (`glow`, `delta`, `bat`, `jq`, `xan`) are always found even when Rex Server is launched by Rex.app.
 - **Native rebindable Rex block actions**: Every keybinding is declared as a first-class block method with `title`, `keys`, and `repeats`, supporting `rex.bind` / `rex.unbind`, `rex keymap`, `rex block call`, `/` in-preview search via `self:input`, `y` path copy via `self:copy`, and `?` shortcut help overlay.
-- **One-command Rex setup & uninstall**: Built-in `rex-preview setup`, `rex-preview uninstall`, and `rex-preview doctor` commands with automatic backups, `rex config check` validation, atomic rollback on failure, and `rex config reload`.
+- **One-command Rex setup, config & uninstall**: Built-in `rex-preview setup`, `rex-preview config`, `rex-preview uninstall`, and `rex-preview doctor` commands with automatic backups, `rex config check` validation, atomic rollback on failure, and `rex config reload`. Toggle individual file categories or extensions on/off at any time so disabled types fall back to Rex's default handling.
 
 ## Supported File Types & Renderers
 
@@ -84,6 +84,22 @@ In the Rex Command Palette, two actions are registered under **Preview**:
 - **Preview File** (`rex_preview_open`): Opens a path (or prompts via `rex.ui.input` when called with no arguments).
 - **Preview File in Directory…** (`rex_preview_pick`): Lists supported files in the active terminal's working directory via `rex.ui.pick`.
 
+### Enable / Disable Specific File Types
+
+Any file category (`markdown`, `diff`, `json`, `csv`, `env`, `html`, `yaml`, `toml`, `log`, `text`, `code`) or individual extension (e.g. `.md`, `.rs`, `.tsv`) can be disabled so Rex handles those files with its own default behavior instead of opening Rex Preview:
+
+```sh
+rex-preview config list                  # Inspect all categories and enabled/disabled state
+rex-preview config list --json           # Machine-readable configuration output
+rex-preview config disable html csv      # Disable HTML & CSV (fall back to Rex default)
+rex-preview config disable .rs           # Disable only .rs files
+rex-preview config enable html           # Re-enable HTML preview
+rex-preview config enable prisma         # Add a custom extension (rendered via bat)
+rex-preview config reset                 # Re-enable all built-in file types
+```
+
+Every `rex-preview config` change updates the managed block in `~/.config/rex/init.lua`, verifies it with `rex config check` (rolling back on error), and runs `rex config reload` automatically.
+
 ### Manual `init.lua` Configuration
 
 `rex-preview setup` writes a managed block into `~/.config/rex/init.lua` (or `$REX_CONFIG`). You can also configure options manually:
@@ -94,6 +110,7 @@ require("rex_preview").setup({
   theme = "dark",                      -- "dark" or "light" (toggle live with `t`)
   watch_clicks = true,                 -- auto-subscribe to terminal.url_clicked in plugin
   bounds = { 0.08, 0.06, 0.84, 0.88 }, -- floating layer { x, y, w, h }
+  disabled = { "html", "csv" },        -- categories or extensions handled by Rex default
   extra_extensions = { "prisma" },     -- optional additional extensions
   -- key = "cmd+shift+p",              -- optional keybinding for rex_preview_pick
 })
