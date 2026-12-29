@@ -2,14 +2,14 @@
 
 A read-only floating file previewer built on the native **Rex Server 1.1.0-preview.4+** Lua Custom Block SDK.
 
-No PTY, shell wrapper, file manager, or embedded browser: a fast Rust worker delegates rendering to dedicated open-source CLI tools (`glow`, `git-delta`, `bat`, and `jq`) and streams sanitized styled spans to a native Rex floating custom block (`org.rexpreview.file`).
+No PTY, shell wrapper, file manager, or embedded browser: a lightweight Rust worker delegates every file format to battle-tested open-source CLI renderers (`glow`, `git-delta`, `bat`, `jq`, and `xan`) and streams sanitized styled spans to a native Rex floating custom block (`org.rexpreview.file`).
 
 ## Features
 
 - **Zero-daemon Cmd+Click file preview**: Subscribes to `terminal.url_clicked` directly inside the server-managed Lua plugin process (`session.attach_all`). Once installed and reloaded, clicking supported file links in any Rex session pops open a floating preview layer — no background watcher script needed (opt out with `watch_clicks = false`).
 - **Smart path & line resolution**: Handles `file://` URLs (including `%20` percent-encoding and local hostnames), absolute paths, `~/` paths, relative paths resolved against the terminal's foreground/shell CWD or OSC 7 `pwd`, and line jump suffixes (`src/main.rs:42`, `src/main.rs:42:10`, `file:///path/doc.md#L12`). Verifies `host_id` against `server.status().host_id` so remote host blocks never open misleading local files.
 - **Single-window floating reuse**: Clicking another file in the same window reuses the existing floating preview block, automatically unminimizing, raising, and focusing it via `session.set_layer_state{ state = "normal", focus = true }`.
-- **Dedicated CLI rendering per file type**: Automatically merges `rex.exec.login_path()` so Homebrew/mise/cargo tools (`glow`, `delta`, `bat`, `jq`) are always found even when Rex Server is launched by Rex.app.
+- **Dedicated CLI rendering per file type**: Automatically merges `rex.exec.login_path()` so Homebrew/mise/cargo tools (`glow`, `delta`, `bat`, `jq`, `xan`) are always found even when Rex Server is launched by Rex.app.
 - **Native rebindable Rex block actions**: Every keybinding is declared as a first-class block method with `title`, `keys`, and `repeats`, supporting `rex.bind` / `rex.unbind`, `rex keymap`, `rex block call`, `/` in-preview search via `self:input`, `y` path copy via `self:copy`, and `?` shortcut help overlay.
 - **One-command Rex setup & uninstall**: Built-in `rex-preview setup`, `rex-preview uninstall`, and `rex-preview doctor` commands with automatic backups, `rex config check` validation, atomic rollback on failure, and `rex config reload`.
 
@@ -20,21 +20,21 @@ No PTY, shell wrapper, file manager, or embedded browser: a fast Rust worker del
 | `.md`, `.markdown`, `.mdx` | `glow` | No image downloads, no pager; compatible with glow v2/v3 flags; press `m` for raw source (`bat`) |
 | `.diff`, `.patch`, or `d` mode | `git-delta` (`delta`) | Safe read-only Git `HEAD` diff (`--no-ext-diff --no-textconv`); clean-tree notice |
 | `.json` | `jq -C .` | Pretty-printed with ANSI syntax colors (`.jsonc` uses `bat --language=JSON`) |
-| `.csv`, `.tsv` | built-in table | Aligned Unicode box-drawing table with styled header row; press `m` for raw source (`bat`) |
-| `.env`, `.env.*` (incl. symlinks) | Rust redactor + `bat` DotENV | Order- and comment-preserving read-only parser; **all values masked by default**, fail-closed on invalid syntax; `v` reveals, `r`/restart/file-switch re-masks; diff/raw disabled |
+| `.csv`, `.tsv` | `xan` (`xan view`) | Colorized aligned Unicode tables with automatic type highlighting; press `m` for raw source (`bat`) |
+| `.env`, `.env.*` | `bat` (`DotENV`) | Syntax-highlighted dotenv preview (read-only; never loads or executes variables) |
 | Code, configs, logs & text (`.rs`, `.ts`, `.js`, `.py`, `.go`, `.lua`, `.sh`, `.yaml`, `.toml`, `.log`, `.txt`, `Makefile`, `Dockerfile`, etc.) | `bat` | Automatic syntax highlighting by filename; supports `:line` jump and `#` line numbers |
-| `.html`, `.htm` | `bat` HTML | Read-only HTML source view (explicitly does not execute JS or launch a browser) |
+| `.html`, `.htm` | `bat` (`HTML`) | Read-only HTML source view (explicitly does not execute JS or launch a browser) |
 
 ## Installation
 
 ### Requirements
 
 - Rex Server `1.1.0-preview.4+` and a Rex client with Custom Block support
-- CLI renderers: `glow`, `git-delta`, `bat`, `jq` (installed **automatically** by the Homebrew formula)
+- CLI renderers: `glow`, `git-delta`, `bat`, `jq`, `xan` (installed **automatically** by the Homebrew formula)
 
 ### Option 1: Homebrew Tap (Recommended)
 
-Installs `rex-preview` together with `glow`, `git-delta`, `bat`, and `jq`:
+Installs `rex-preview` together with `glow`, `git-delta`, `bat`, `jq`, and `xan`:
 
 ```sh
 brew tap bqx619/rex-preview https://github.com/bqx619/rex-preview.git
@@ -58,10 +58,10 @@ rex-preview doctor                             # Verify Rex registration and det
 
 ### Option 2: Build from Source
 
-Requires Rust (`cargo`) and the CLI renderers (`glow`, `git-delta`, `bat`, `jq`):
+Requires Rust (`cargo`) and the CLI renderers (`glow`, `git-delta`, `bat`, `jq`, `xan`):
 
 ```sh
-brew install glow git-delta bat jq
+brew install glow git-delta bat jq xan
 git clone https://github.com/bqx619/rex-preview.git
 cd rex-preview
 ./install.sh
@@ -111,10 +111,9 @@ All shortcuts are rebindable via `rex.bind` / `rex.unbind` (for example, `rex.bi
 | `g` / `Home` / `G` / `End` | `scroll_to_top` / `scroll_to_bottom` | Jump to top or bottom |
 | `/` · `n` / `N` | `search` / `next_match` / `prev_match` | Find text in preview and jump between matches |
 | `d` | `toggle_diff` | Toggle Git diff against `HEAD` |
-| `m` | `toggle_raw` | Toggle formatted rendering vs raw source |
+| `m` | `toggle_raw` | Toggle formatted rendering vs raw source (`bat`) |
 | `#` / `w` / `t` | `toggle_line_numbers` / `toggle_wrap` / `toggle_theme` | Line numbers / line wrap / dark-light theme |
-| `v` | `toggle_reveal` | Toggle masking of `.env` values |
-| `r` / `y` | `refresh` / `copy_path` | Refresh file (re-masks `.env`) / copy file path |
+| `r` / `y` | `refresh` / `copy_path` | Refresh file / copy file path |
 | `?` | `toggle_help` | Toggle shortcut reference overlay |
 | `Esc` / `q` | `dismiss` / `close` | Dismiss help/search overlay or close preview |
 
@@ -145,14 +144,14 @@ If installed from source:
 - Accepts UTF-8 regular files only (2 MiB input cap, 8 MiB rendered stdout cap, 20,000-row cap); rejects binary files and directories.
 - Parses all CLI output via `ansi-to-tui` and strips active terminal control sequences and Unicode Bidi override characters before sending styled spans to Lua.
 - Isolates Git diff subprocesses (`--no-ext-diff`, `--no-textconv`, stripped `GIT_EXTERNAL_DIFF`/`GIT_PAGER`/`GIT_CONFIG_GLOBAL`).
-- Parses `.env` read-only without loading or expanding shell variables, masks all values by default, fails closed on malformed syntax, and never persists `reveal` into `self.state`.
+- Never executes shell scripts, loads environment variables, or launches a browser/WebView.
 
 ## Testing
 
 ```sh
 cargo test --locked
 cargo build --locked --release
-python3 tests/renderers.py    # CLI renderers, missing-tool errors, Git diff, .env fail-closed, CSV table
+python3 tests/renderers.py    # CLI renderers (glow, delta, bat, jq, xan), missing-tool errors, Git diff, binary rejection
 python3 tests/lua_contract.py # Optional Lua 5.1 mock contract tests (if lupa is installed)
 python3 tests/rex_e2e.py      # Full live E2E suite against an isolated Rex Server 1.1.0-preview.4
 ```
